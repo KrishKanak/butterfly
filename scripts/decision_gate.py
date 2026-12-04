@@ -1,7 +1,7 @@
 """Phase 2 decision-relevance gate (dev seeds only; SPEC.md v0.3 §13).
 
 Run: python -m scripts.decision_gate [--world PATH] [--scenarios PATH] [--label NAME]
-                                    [--base-policy rule_controller|hold_plan]
+                                    [--base-policy a_plus|rule_controller|hold_plan]
 
 Per family, on the dev seeds at the gate mismatch level, runs Variant A, the no-change
 policy, C* and C, then checks the project owner's targets:
@@ -9,9 +9,10 @@ policy, C* and C, then checks the project owner's targets:
   * C*: mean essential shortfall >= 70% lower than no-change (binary rate also reported);
   * within-decision spread between best and worst plan (median reported);
   * C* picks different plans across seeds and across families (over all decisions);
-  * fixed-policy check: one family-blind plan, re-issued at every decision and selected on
-    seeds 0-4 (best mean A-normalized score across families), must score >= 10% worse than
-    C* on seeds 5-9 in at least 3 of 4 families.
+  * fixed-policy check (a recorded finding, not gating since the owner's Phase 2 decision):
+    one family-blind plan, re-issued at every decision and selected on seeds 0-4 (best mean
+    A-normalized score across families), compared with C* on seeds 5-9.
+Also reports A, A+, C and C* on seeds 5-9 (score, spend, essential shortfall, C* vs A+).
 Also reports C vs A (paired), day-90 storage, raw terms, normalized scores and C* decision
 time. Writes results/gate_<label>.json (git-ignored).
 """
@@ -29,7 +30,7 @@ from typing import Literal
 
 import numpy as np
 
-from agents.baselines import RuleController, public_repair_catalog
+from agents.baselines import RuleController, make_a_plus, public_repair_catalog
 from agents.search import FixedPlanPolicy, NoChangePolicy, SearchPolicy, fixed_plan_library
 from counterfactual.branches import Plan
 from counterfactual.evaluate import (
@@ -54,7 +55,9 @@ from simulation.forecast import Forecaster
 from simulation.runner import Episode, Policy, make_episode, run_episode
 
 RESULTS = Path(__file__).resolve().parent.parent / "results"
-VARIANTS = ("A", "no_change", "best_fixed", "C", "C*")
+VARIANTS = ("A", "A+", "no_change", "best_fixed", "C", "C*")
+EVAL_VARIANTS = ("A", "A+", "C", "C*")
+BaseName = Literal["a_plus", "rule_controller", "hold_plan"]
 
 
 @dataclass(frozen=True)
@@ -89,6 +92,7 @@ class FamilyGate:
     fixed_eval_normalized: float  # eval seeds, / A's mean raw score on the eval seeds
     cstar_eval_normalized: float
     cstar_eval_spend_usd: float
+    eval_summary: dict[str, VariantSummary]  # seeds 5-9, normalized by A on those seeds
     all_chosen_plans: dict[str, int]  # C* chosen plan id -> count over every decision
     c_vs_a_wins: int  # paired seeds where C's raw score < A's
     c_vs_a_losses: int
@@ -156,7 +160,7 @@ def evaluate_family(
     agent: AgentConfig,
     exp: ExperimentsConfig,
     fixed_plan: Plan,
-    base_policy: Literal["rule_controller", "hold_plan"],
+    base_policy: BaseName,
 ) -> FamilyGate:
     seeds = exp.seeds.dev
     eps = _episodes(family, seeds, world, scen, exp.gate_mismatch_level)
@@ -167,7 +171,13 @@ def evaluate_family(
         return _run_all(eps, make, obj, cap)
 
     def search(method: Literal["halving", "exhaustive"]) -> Callable[[Episode], Policy]:
-        use_base = base_policy == "rule_controller"
+        def base() -> Policy | None:
+            if base_policy == "a_plus":
+                return make_a_plus(agent.static_rule, world)
+            if base_policy == "rule_controller":
+                return _rule_controller(world, agent)
+            return None
+
         return lambda ep: SearchPolicy(
             method,
             ep.planning_model,
@@ -178,12 +188,13 @@ def evaluate_family(
             world.planning_horizon_days,
             world.episode_days,
             ep.config_hash,
-            _rule_controller(world, agent) if use_base else None,
-            world if use_base else None,
+            base(),
+            None if base_policy == "hold_plan" else world,
         )
 
     runs = {
         "A": run_all(lambda _ep: _rule_controller(world, agent)),
+        "A+": run_all(lambda _ep: make_a_plus(agent.static_rule, world)),
         "no_change": run_all(lambda _ep: NoChangePolicy()),
         "best_fixed": run_all(lambda _ep: FixedPlanPolicy(fixed_plan)),
         "C": run_all(search("halving")),
@@ -191,10 +202,10 @@ def evaluate_family(
     }
     a_ref = statistics.fmean(r.raw_score for r in runs["A"])
 
-    def summary(rs: list[Run]) -> VariantSummary:
+    def summary(rs: list[Run], ref: float | None = None) -> VariantSummary:
         raw = statistics.fmean(r.raw_score for r in rs)
         return VariantSummary(
-            normalized_score=normalize_to_reference(raw, a_ref),
+            normalized_score=normalize_to_reference(raw, ref if ref is not None else a_ref),
             raw_score=raw,
             storage_day90_frac=statistics.fmean(r.storage_day90_frac for r in rs),
             essential_shortfall_seed_frac=sum(
@@ -254,6 +265,7 @@ def evaluate_family(
         fixed_eval_normalized=fixed_eval / a_eval,
         cstar_eval_normalized=cstar_eval / a_eval,
         cstar_eval_spend_usd=statistics.fmean(r.terms.spend_usd for r in on_eval("C*")),
+        eval_summary={v: summary(on_eval(v), a_eval) for v in EVAL_VARIANTS},
         all_chosen_plans=dict(chosen_all.most_common()),
         c_vs_a_wins=sum(c.raw_score < a.raw_score for c, a in paired),
         c_vs_a_losses=sum(c.raw_score > a.raw_score for c, a in paired),
@@ -294,9 +306,9 @@ def print_tables(
             f"{r.fixed_vs_cstar:>+15.1%} {'meets' if margin_ok else 'misses'}"
         )
     fixed_pass = fixed_ok >= g.fixed_policy_min_families
-    ok_all &= fixed_pass
     print(
-        f"fixed-policy check: C* beats '{fixed_plan.plan_id}' (selected on seeds "
+        f"fixed-policy check (finding, not gating): C* beats '{fixed_plan.plan_id}' "
+        f"(selected on seeds "
         f"{g.fixed_select_seeds}) by >= {g.fixed_policy_margin_min:.0%} in {fixed_ok}/"
         f"{len(rows)} families (need {g.fixed_policy_min_families}): "
         f"{'PASS' if fixed_pass else 'FAIL'}"
@@ -305,7 +317,18 @@ def print_tables(
     across = len(modal) > 1
     ok_all &= across
     print(f"modal C* plan (all decisions) differs across families: {across} {sorted(modal)}")
-    print(f"GATE (owner targets): {'PASS' if ok_all else 'FAIL'}")
+    print(f"GATE (decision relevance): {'PASS' if ok_all else 'FAIL'}")
+
+    print("\nseeds 5-9 (A = 1.00 on these seeds): score | spend $M | essential shortfall ML")
+    print(f"{'family':<13} " + " ".join(f"{v:>22}" for v in EVAL_VARIANTS) + "   C* vs A+")
+    for r in rows:
+        cells = " ".join(
+            f"{x.normalized_score:>7.3f} {x.terms.spend_usd / 1e6:>6.2f} "
+            f"{x.terms.unmet_essential_ml:>7.1f}"
+            for x in (r.eval_summary[v] for v in EVAL_VARIANTS)
+        )
+        cs, ap = r.eval_summary["C*"].raw_score, r.eval_summary["A+"].raw_score
+        print(f"{r.family:<13} {cells}   {cs / ap - 1:+.1%}")
 
     print("\nseeds 5-9 (A = 1.00 on these seeds): fixed | C* | C* spend $M")
     for r in rows:
@@ -357,13 +380,13 @@ def main() -> None:
     ap.add_argument("--world", type=Path, default=None)
     ap.add_argument("--scenarios", type=Path, default=None)
     ap.add_argument("--label", default="current")
-    ap.add_argument("--base-policy", choices=["rule_controller", "hold_plan"], default=None)
+    ap.add_argument(
+        "--base-policy", choices=["a_plus", "rule_controller", "hold_plan"], default=None
+    )
     args = ap.parse_args()
     world, scen = load_world(args.world), load_scenarios(args.scenarios)
     agent, exp = load_agent(), load_experiments()
-    base: Literal["rule_controller", "hold_plan"] = (
-        args.base_policy or agent.search.rollout_base_policy
-    )
+    base: BaseName = args.base_policy or agent.search.rollout_base_policy
     fixed_plan, selection = select_fixed_plan(world, scen, agent, exp)
     top = sorted(selection.items(), key=lambda kv: kv[1])[:5]
     print(

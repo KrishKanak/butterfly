@@ -282,7 +282,7 @@ class SearchConfig(StrictModel):
     forecast_samples: int = Field(ge=1)
     rollout_budget: int = Field(ge=1)
     halving_eta: int = Field(ge=2)
-    rollout_base_policy: Literal["rule_controller", "hold_plan"]
+    rollout_base_policy: Literal["a_plus", "rule_controller", "hold_plan"]
 
 
 class ImportOption(StrictModel):
@@ -304,8 +304,14 @@ class PlanLibraryConfig(StrictModel):
         return self
 
 
+class StaticRuleConfig(StrictModel):
+    restriction_level: int = Field(ge=0, le=3)
+    emergency_repair: bool
+
+
 class AgentConfig(StrictModel):
     rule_controller: RuleControllerConfig
+    static_rule: StaticRuleConfig
     search: SearchConfig
     plan_library: PlanLibraryConfig
 

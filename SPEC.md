@@ -26,6 +26,9 @@ The primary analysis (§9.1: D vs C, moderate mismatch, all families, held-out t
 | **Import delivery modes:** reservoir (default) or direct-to-district with a daily cap; per-family override | Network-capacity failures make reservoir imports undeliverable | §6.2 |
 | **Continuous gate target:** C* must cut mean essential shortfall by ≥ 70% vs no-change (binary rate still reported) | A binary "no shortfall" test failed even when C* removed ~95% of an unavoidable shortfall | §13 |
 | **Distinct plans measured over all decisions**, plus a **fixed-policy check**: one family-blind plan, re-issued at every decision and selected on dev seeds 0–4 (best mean A-normalized score across all families), must score ≥ 10% worse than C* on dev seeds 5–9 in at least 3 of 4 families | The forecaster is family-blind, so day-0 choices legitimately coincide; the check tests that adaptive search beats the best static rule, without giving the static rule family knowledge or in-sample selection | §13 |
+| **Phase 2 gate outcome (owner decision):** gate passed on decision relevance. Finding recorded, not a blocker: *a family-blind static rule (r3 + emergency repair on failure) outperforms C\* out of sample; search over the plan library overspends on repairs/imports under the 90-day objective.* The fixed-policy check is reported but no longer gates | Decision relevance is established; the static-rule result is itself evidence to report | §13, §9.7 |
+| **New baseline A+** = that static rule, implemented as a policy; reported alongside every comparison; default rollout base policy | The rollout algorithm improves on its base policy, so the base should be the strongest known static policy | §7, §9.3 |
+| **Limitation recorded:** repairs charged in full against 90 days of benefit; amortized capital cost listed as v2 | Likely undervalues repairs | §9.7, §13 |
 | **Rollout-algorithm evaluation:** candidate plan for the first replan interval, then a reactive base policy (Variant A's rules by default; `hold_plan` as a diagnostic) | Open-loop plans could not react to sampled failures inside rollouts, which overvalued up-front spending on insurance | §7 |
 | Scenario retune `retune_v1` (drought/surge storage and inflow lowered; failure `q_max_factor` 0.40–0.55; district imports for pipe_failure and combined) | No-change must fail in most seeds for decisions to matter | `config/scenarios.yaml` |
 
@@ -212,7 +215,7 @@ The planner's forecast model is public and **identical for every scenario family
 - All plans in a decision share the **same** sampled futures (common random numbers) so comparisons are fair.
 - World randomness and forecast randomness use separate, independent seed streams.
 - Every decision includes a no-change baseline branch.
-- **Rollout form (v0.3, Bertsekas rollout algorithm):** a candidate plan's actions apply from the decision day until the first point where the real loop would replan (the 7-day cadence, or earlier on a pipe failure or low-storage crossing, using the same rule as the world loop); from then on a reactive **base policy** decides at each replan point, on exact observations of the rollout's own simulated state, for the rest of the horizon. Base policy is configurable: `rule_controller` (Variant A's rules; default) or `hold_plan` (no further actions: the open-loop evaluation, kept as a diagnostic). The same rollout function serves C, C* and the future D `simulate_plan` tool. Branches record which base policy was used.
+- **Rollout form (v0.3, Bertsekas rollout algorithm):** a candidate plan's actions apply from the decision day until the first point where the real loop would replan (the 7-day cadence, or earlier on a pipe failure or low-storage crossing, using the same rule as the world loop); from then on a reactive **base policy** decides at each replan point, on exact observations of the rollout's own simulated state, for the rest of the horizon. Base policy is configurable: `a_plus` (Variant A+; **default**, because the rollout algorithm improves on its base policy, so the base should be the strongest known static policy), `rule_controller` (Variant A's rules) or `hold_plan` (no further actions: the open-loop evaluation, kept as a diagnostic). The same rollout function serves C, C* and the future D `simulate_plan` tool. Branches record which base policy was used.
 - Evaluation reports mean, lower-tail (10th-percentile) outcome and constraint violations per plan.
 - Start sequential. Add process-level parallelism only if profiling shows a decision takes > 1 s.
 
@@ -291,13 +294,14 @@ v0.3 weights are the v0.2 weights × 0.9 plus 0.10 for the terminal reserve term
 | Variant | Decision method | v1? |
 |---|---|---|
 | A | Fixed rule-based controller (threshold restrictions + repair when affordable) | ✅ |
+| A+ | Static rule found at the Phase 2 gate: restriction level 3 always, plus the emergency repair once a failure unlocks it and the budget covers it; family-blind. Reported alongside every comparison; also the default rollout base policy (§7) | ✅ |
 | B | LLM with observations and forecasts, **no** simulation tool | ✅ |
 | C | Non-LLM search: successive halving over a discretized plan library under the same 100-rollout budget | ✅ |
 | C* | Exhaustive search over the plan library (unbudgeted reference ceiling) | ✅ |
 | D | LLM planning with counterfactual simulation | ✅ |
 | E | D + persistent cross-episode memory | v2 |
 
-Report LLM calls, tokens, wall-clock time and fallback rate separately from rollout counts.
+Report LLM calls, tokens, wall-clock time and fallback rate separately from rollout counts. The primary analysis (§9.1, D vs C) is unchanged by A+; A+ is reported next to every comparison as the strongest known static policy.
 
 ### 9.4 Experiment grid
 
@@ -318,6 +322,12 @@ Report LLM calls, tokens, wall-clock time and fallback rate separately from roll
 ### 9.6 Reporting
 
 Paired differences with intervals, failure rates, fallback rates, and representative **unsuccessful** decisions alongside successes. Log model/version, prompts, config hashes and seeds for every run. Results are resumable (append-only JSONL keyed by run ID).
+
+### 9.7 Known limitations
+
+- **Repair valuation.** Repair costs are charged in full while only the benefit within the 90-day episode is counted, which likely undervalues repairs (their leakage reduction persists beyond the episode). This is one reason search that buys repairs loses to the no-repair static rule A+. v2 extension: amortized capital cost (charge repairs over their service life).
+- **Static rule beats search (Phase 2 finding).** A family-blind static rule (r3 + emergency repair on failure) outperforms C* out of sample; search over the plan library overspends on repairs/imports under the 90-day objective. Results are reported with A+ alongside so this is visible.
+- Observed demand under shortfall is a lower bound (meters show served water only), so forecasts can understate an ongoing surge when supply binds.
 
 ## 10. Web application (v1: 2D replay)
 
@@ -386,7 +396,7 @@ One phase per Claude Code session (or several sessions). Do not start the next p
 | 6 | 6.5–7 | Report, README, architecture diagram, demo video, post | Every claim traces to a result file; limitations documented |
 
 **Go/no-go gates**
-- **End of Phase 2 — decision relevance (v0.3 targets, development seeds only, per family):** the no-change policy has essential shortfall or ≥ 1 severe day in ≥ 60% of seeds; C* reduces mean essential shortfall by ≥ 70% vs no-change (the binary no-shortfall rate is also reported); the median best–worst plan spread within a decision is reported; C* selects different best plans across seeds and across families, counted over all decisions; C* beats the best family-blind fixed policy (one plan re-issued at every decision, selected on dev seeds 0–4 by mean A-normalized score across families) by ≥ 10% on dev seeds 5–9 in at least 3 of 4 families; C beats A on average (reported). Gate output reports day-90 storage per variant, raw terms, normalized scores and C* decision time. If the gate fails, propose a retune and apply it only with approval.
+- **End of Phase 2 — decision relevance (v0.3 targets, development seeds only, per family):** the no-change policy has essential shortfall or ≥ 1 severe day in ≥ 60% of seeds; C* reduces mean essential shortfall by ≥ 70% vs no-change (the binary no-shortfall rate is also reported); the median best–worst plan spread within a decision is reported; C* selects different best plans across seeds and across families, counted over all decisions; the best family-blind fixed policy (one plan re-issued at every decision, selected on dev seeds 0–4 by mean A-normalized score across families) is compared with C* on dev seeds 5–9 (target: C* better by ≥ 10% in 3 of 4 families) — **reported as a finding, not gating** (owner decision at the end of Phase 2; outcome: a family-blind static rule (r3 + emergency repair on failure) outperforms C* out of sample; search over the plan library overspends on repairs/imports under the 90-day objective); C beats A on average (reported). Gate output reports day-90 storage per variant, raw terms, normalized scores and C* decision time. If the gate fails, propose a retune and apply it only with approval.
 - **End of Phase 3 — runtime:** measured calls/episode and seconds/call must make the Phase 4 grid feasible; otherwise reduce seeds and record the change before running.
 
 **v2 extensions (after v1 is published)**
@@ -394,6 +404,7 @@ One phase per Claude Code session (or several sessions). Do not start the next p
 - Variant E: persistent memory with a separately defined sequential-scenario protocol and no test leakage (~2 weeks).
 - Learned surrogate: train a small neural model of the dynamics, let the agent plan with it, and measure the decision-quality cost (~1–2 weeks).
 - Run the agent on an established water modelling tool (e.g., Pywr or WNTR) via an adapter to test generality (~2 weeks).
+- Amortized capital cost for repairs, so long-lived investments are not undervalued by the 90-day episode (§9.7).
 
 ## 14. Rules for Claude Code
 

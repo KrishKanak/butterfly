@@ -3,7 +3,7 @@
 Counterfactual intelligence engine: an LLM planning agent for a simulated city water system.
 `SPEC.md` is the source of truth; `CLAUDE.md` holds working rules.
 
-**Status:** Phase 2 in progress (spec v0.3: shrinking horizon, terminal reserve, public forecast hazards; retune_v1 active). Decision-relevance gate: all per-family targets pass; the across-family first-decision check does not (see SPEC.md §13).
+**Status:** Phase 2 complete (spec v0.3). Decision-relevance gate passed; finding: a family-blind static rule (Variant A+: restriction 3 + emergency repair on failure) outperforms C* out of sample. Next: Phase 3.
 
 ```bash
 pip install -e ".[dev]"

@@ -1,4 +1,4 @@
-"""Variant A: fixed rule-based controller (SPEC.md §9.3).
+"""Variants A and A+: rule-based controllers (SPEC.md §9.3).
 
 Threshold restrictions on storage fraction with hysteresis, plus starting repairs when
 affordable. No imports. It decides only at the shared replan points and sees only the
@@ -14,6 +14,7 @@ from simulation.actions import Action, SetRestriction, StartRepair
 from simulation.config import (
     EMERGENCY_REPAIR_ID,
     RuleControllerConfig,
+    StaticRuleConfig,
     WorldConfig,
 )
 from simulation.state import Observation
@@ -96,3 +97,42 @@ class RuleController:
                 budget -= cost
                 active += 1
         return chosen
+
+
+class StaticRulePolicy:
+    """Variant A+: hold one restriction level and start the emergency repair once a failure
+    unlocks it and the budget covers it. Family-blind and reactive only to observed failures.
+
+    This is the static rule that beat C* out of sample at the Phase 2 gate (SPEC.md v0.3 §13).
+    """
+
+    def __init__(
+        self, cfg: StaticRuleConfig, catalog: Sequence[RepairInfo], max_concurrent_repairs: int
+    ) -> None:
+        self._cfg = cfg
+        costs = {r.id: r.cost_usd for r in catalog}
+        if cfg.emergency_repair and EMERGENCY_REPAIR_ID not in costs:
+            raise ValueError("the repair catalogue has no emergency repair")
+        self._emergency_cost_usd = costs.get(EMERGENCY_REPAIR_ID, 0.0)
+        self._max_concurrent = max_concurrent_repairs
+
+    def decide(self, obs: Observation) -> list[Action]:
+        actions: list[Action] = []
+        if obs.restriction != self._cfg.restriction_level:
+            actions.append(SetRestriction(level=self._cfg.restriction_level))
+        if self._cfg.emergency_repair:
+            active = sum(1 for r in obs.repairs if r.status == "in_progress")
+            unlocked = any(
+                r.id == EMERGENCY_REPAIR_ID and r.status == "available" for r in obs.repairs
+            )
+            if (
+                unlocked
+                and active < self._max_concurrent
+                and obs.budget_usd >= self._emergency_cost_usd
+            ):
+                actions.append(StartRepair(project_id=EMERGENCY_REPAIR_ID))
+        return actions
+
+
+def make_a_plus(cfg: StaticRuleConfig, world: WorldConfig) -> StaticRulePolicy:
+    return StaticRulePolicy(cfg, public_repair_catalog(world), world.repairs_max_concurrent)
