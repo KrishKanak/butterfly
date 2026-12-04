@@ -2,12 +2,37 @@
 
 > What if an AI agent could test possible futures before making a decision?
 
-**Status:** Project specification · v0.2 (supersedes v0.1)
+**Status:** Project specification · v0.3 (supersedes v0.2)
 **Scope of this version:** v1 = a complete, evaluated, publicly demoable system. Anything marked **v2** is a stretch goal and must not start until v1 is finished.
 
 ---
 
-## 0. What changed from v0.1
+## 0. Changelog
+
+### v0.3 (Phase 2 decision-relevance gate; approved by the project owner)
+
+The primary analysis (§9.1: D vs C, moderate mismatch, all families, held-out test seeds) is **unchanged**.
+
+| Change | Reason | Where |
+|---|---|---|
+| **Shrinking planning horizon:** rollouts run to the end of the episode (remaining days, at most 90) instead of 30 days | A 30-day horizon gave water left at the horizon no value, so search always deferred action on day 0 and plans never differed across families | §3, §5 |
+| **Terminal reserve term** in the objective: penalty on `max(0, 0.25·C − S_end)`, scaled by `0.25·C`, weight 0.10; other weights × 0.9 | Stops plans and policies draining the reservoir at the end of the episode; the same objective scores plans and episodes | §9.2 |
+| **Normalization:** each term divided by a fixed physical scale; the total is then divided by Variant A's dev-seed mean total per family | Per-term division by A's means (with floors) distorted trade-offs whenever A had little of a term | §9.2 |
+| **Public forecast hazard model:** forecasts may sample a pipe failure and a demand surge from one hazard model shared by all families | Lets planning value pre-emptive action without the family label leaking that an event is certain | §6.6 |
+| **Persistent demand anomaly** in forecasts (forecast-only tunable; decay **0.95/day**, chosen by minimizing the 7-day-ahead MAE of the demand index on dev seeds under Variant A, grid 0.70–0.99) | An observed surge was forgotten within days at the world's φ = 0.7 | §6.6 |
+| **Restriction curtailment** counts in the discretionary term: each ML of discretionary demand removed by restrictions counts as 0.5 ML of discretionary shortfall (`restriction_curtailment_weight`); unplanned shortfall stays at 1.0 | Restrictions were nearly free (only the satisfaction term, weight 0.045, saw them), so search chose the maximum restriction almost everywhere | §9.2 |
+| **Essential scale** shrunk to 10% of 90-day essential demand | With the full 90-day scale, $1M of spending scored the same as ~190 ML of essential shortfall, so search traded essential water for money | §9.2 |
+| **Observation noise** on metered deliveries (σ 0.07) and observed inflow (σ 0.03), separate OBSERVATION seed stream | Exact observations reveal true leakage on day one, defeating model mismatch | §6.3 |
+| **Import delivery modes:** reservoir (default) or direct-to-district with a daily cap; per-family override | Network-capacity failures make reservoir imports undeliverable | §6.2 |
+| **Continuous gate target:** C* must cut mean essential shortfall by ≥ 70% vs no-change (binary rate still reported) | A binary "no shortfall" test failed even when C* removed ~95% of an unavoidable shortfall | §13 |
+| **Distinct plans measured over all decisions**, plus a **fixed-policy check**: one family-blind plan, re-issued at every decision and selected on dev seeds 0–4 (best mean A-normalized score across all families), must score ≥ 10% worse than C* on dev seeds 5–9 in at least 3 of 4 families | The forecaster is family-blind, so day-0 choices legitimately coincide; the check tests that adaptive search beats the best static rule, without giving the static rule family knowledge or in-sample selection | §13 |
+| **Phase 2 gate outcome (owner decision):** gate passed on decision relevance. Finding recorded, not a blocker: *a family-blind static rule (r3 + emergency repair on failure) outperforms C\* out of sample; search over the plan library overspends on repairs/imports under the 90-day objective.* The fixed-policy check is reported but no longer gates | Decision relevance is established; the static-rule result is itself evidence to report | §13, §9.7 |
+| **New baseline A+** = that static rule, implemented as a policy; reported alongside every comparison; default rollout base policy | The rollout algorithm improves on its base policy, so the base should be the strongest known static policy | §7, §9.3 |
+| **Limitation recorded:** repairs charged in full against 90 days of benefit; amortized capital cost listed as v2 | Likely undervalues repairs | §9.7, §13 |
+| **Rollout-algorithm evaluation:** candidate plan for the first replan interval, then a reactive base policy (Variant A's rules by default; `hold_plan` as a diagnostic) | Open-loop plans could not react to sampled failures inside rollouts, which overvalued up-front spending on insurance | §7 |
+| Scenario retune `retune_v1` (drought/surge storage and inflow lowered; failure `q_max_factor` 0.40–0.55; district imports for pipe_failure and combined) | No-change must fail in most seeds for decisions to matter | `config/scenarios.yaml` |
+
+### v0.2 (from v0.1)
 
 | Change | Reason |
 |---|---|
@@ -59,7 +84,7 @@ Illustrative candidate plans:
 | C | Repair main leaks + level-1 restrictions | Upfront cost, delayed benefit |
 | 0 | Maintain current policy (baseline branch) | Reference point |
 
-Each plan is simulated over a 30-day horizon against the same 10 sampled weather/demand trajectories. The agent compares mean outcome and downside risk, commits the **first week** of its selected plan, and replans when new observations arrive (receding horizon).
+Each plan is simulated over the remaining episode (at most 90 days) against the same 10 sampled weather/demand trajectories. The agent compares mean outcome and downside risk, commits the **first week** of its selected plan, and replans when new observations arrive (receding horizon).
 
 These are illustrative interventions, not measured results or municipal policy advice.
 
@@ -100,8 +125,8 @@ Values below are defaults in config files. Changing them after Phase 4 begins re
 |---|---|
 | Time step | 1 day |
 | Episode length | 90 days |
-| Replan cadence | Every 7 days, or immediately when storage < 25% of capacity or a pipe failure occurs |
-| Planning horizon | 30 days |
+| Replan cadence | Every 7 days, or immediately when storage falls below 25% of capacity (re-armed once storage recovers above 30%) or a pipe failure occurs |
+| Planning horizon | Remaining days in the episode, at most 90 (shrinking horizon, v0.3) |
 | Candidate plans per decision | 3–5 (LLM-proposed) + mandatory no-change baseline |
 | Forecast samples per plan | 10 (shared across all plans in a decision) |
 | Proposal/evaluation iterations | At most 2 per decision |
@@ -112,7 +137,7 @@ Values below are defaults in config files. Changing them after Phase 4 begins re
 
 ## 6. Simulation engine
 
-Headless Python, deterministic given a seed and an action sequence, independent of any rendering. Target speed: ≥ 2,000 simulated days per second per core, so a full decision (100 rollouts × 30 days) completes in well under a second.
+Headless Python, deterministic given a seed and an action sequence, independent of any rendering. Target speed: ≥ 2,000 simulated days per second per core, so a full decision (100 rollouts × up to 90 days) completes in well under a second.
 
 ### 6.1 World state
 
@@ -140,6 +165,8 @@ Per day `t`:
 
 Track unmet **essential** demand separately from unmet **discretionary** demand.
 
+**Import delivery (v0.3).** Imports `M_t` arrive after a lead time and are delivered either into the reservoir (default) or directly to districts, bypassing the network, up to a daily district cap; district deliveries cannot be stored and any surplus is spilled and recorded. The mode is a world config value with an optional per-family override. Conservation holds in both modes.
+
 ### 6.3 Model mismatch
 
 The agent plans with a **planning model**: the same equations with parameters that may be wrong. Mismatch is set per experiment condition:
@@ -150,7 +177,9 @@ The agent plans with a **planning model**: the same equations with parameters th
 | Moderate | ±20% | ±30% | +0–5 days | ±10% inflow |
 | Severe | ±40% | ±60% | +0–14 days | ±25% inflow |
 
-Errors are sampled once per episode from a seeded generator and recorded. The agent is told mismatch *may* exist but never its values. It can infer them only from observed outcomes.
+Errors are sampled once per episode from a seeded generator and recorded: leakage, elasticity and forecast-bias errors are a random sign times a magnitude drawn uniformly from [0.5x, x]; the repair delay is a uniform integer in [0, max] days. The agent is told mismatch *may* exist but never its values. It can infer them only from observed outcomes.
+
+**Observation noise (v0.3).** Metered deliveries carry multiplicative noise (σ = 0.07) and observed inflow smaller noise (σ = 0.03), drawn from a separate OBSERVATION seed stream, so the world trajectory is identical with or without noise and true leakage cannot be computed exactly from one day of observations.
 
 ### 6.4 Actions (typed schemas, Pydantic)
 
@@ -172,12 +201,21 @@ A **plan** is a short structured policy held over the horizon: restriction level
 - Branch rollouts never mutate the parent snapshot.
 - Planning-model rollouts never read hidden world state.
 
+### 6.6 Forecast model (v0.3)
+
+The planner's forecast model is public and **identical for every scenario family**; it is a test invariant that identical observations give identical forecasts whatever the family.
+
+- **Inflow:** lognormal AR(1) (the world's φ and σ) continuing from the last observed inflow, around a mean estimated from observed inflows shrunk towards a public prior; scaled by the episode's forecast bias.
+- **Demand:** the observed demand anomaly (metered deliveries ÷ believed nominal demand) decays at a forecast-only rate (default 0.9 per day), times fresh AR(1) noise.
+- **Hazards:** in each sample a pipe failure and a demand surge may start on any future day with public daily probabilities (default 0.00767 each, so P(at least one in 90 days) = 0.5, the share of families containing that event); sizes and durations are drawn from public ranges (the union of the family ranges). At most one of each per sample; no new failure while one is observed.
+
 ## 7. Counterfactual branching
 
 - Each branch records: branch ID, parent snapshot ID, plan, forecast-sample seeds, planning-model parameter hash, config hash.
 - All plans in a decision share the **same** sampled futures (common random numbers) so comparisons are fair.
 - World randomness and forecast randomness use separate, independent seed streams.
 - Every decision includes a no-change baseline branch.
+- **Rollout form (v0.3, Bertsekas rollout algorithm):** a candidate plan's actions apply from the decision day until the first point where the real loop would replan (the 7-day cadence, or earlier on a pipe failure or low-storage crossing, using the same rule as the world loop); from then on a reactive **base policy** decides at each replan point, on exact observations of the rollout's own simulated state, for the rest of the horizon. Base policy is configurable: `a_plus` (Variant A+; **default**, because the rollout algorithm improves on its base policy, so the base should be the strongest known static policy), `rule_controller` (Variant A's rules) or `hold_plan` (no further actions: the open-loop evaluation, kept as a diagnostic). The same rollout function serves C, C* and the future D `simulate_plan` tool. Branches record which base policy was used.
 - Evaluation reports mean, lower-tail (10th-percentile) outcome and constraint violations per plan.
 - Start sequential. Add process-level parallelism only if profiling shows a decision takes > 1 s.
 
@@ -238,30 +276,32 @@ observe → forecast → propose 3–5 plans → simulate → compare → option
 
 ### 9.2 Objective (lower is better)
 
-Normalized per scenario family by the Variant A (rule controller) score on development seeds:
+Raw score = Σ weight × term ÷ scale, with fixed physical scales derived from config. Reported episode scores divide the raw score by Variant A's (rule controller) mean raw score on development seeds for the same family (1.0 = as good as A). Planning uses the raw score; dividing by a positive constant never changes a ranking. Planning rollouts run to the end of the episode, so plans and episodes are scored by the same objective.
 
-| Term | Weight |
-|---|---|
-| Unmet essential demand (ML) | 0.45 |
-| Unmet discretionary demand (ML) | 0.15 |
-| Total spending ($) | 0.20 |
-| Severe shortage days (storage < 10% or any essential shortfall) | 0.15 |
-| Satisfaction loss (1 − mean σ) | 0.05 |
+| Term | Scale | Weight (v0.3) | v0.2 weight |
+|---|---|---|---|
+| Unmet essential demand (ML) | 10% of 90-day nominal essential demand | 0.405 | 0.45 |
+| Discretionary shortfall (ML): unplanned unmet + 0.5 × demand removed by restrictions | 90-day nominal discretionary demand | 0.135 | 0.15 |
+| Total spending ($) | initial budget | 0.18 | 0.20 |
+| Severe shortage days (storage < 10% or any essential shortfall) | episode days | 0.135 | 0.15 |
+| Satisfaction loss (1 − mean σ) | 1 | 0.045 | 0.05 |
+| Terminal reserve deficit `max(0, 0.25·C − S_end)` (ML) | 0.25·C | 0.10 | — |
 
-Hard constraints (negative budget, capacity violation) are infeasible and never traded off. Weights and normalization constants are published with results.
+v0.3 weights are the v0.2 weights × 0.9 plus 0.10 for the terminal reserve term. Implied exchange rates (spend weight and budget scale as the numeraire): essential shortfall ≈ $52,500/ML; unplanned discretionary shortfall ≈ $1,680/ML; restriction-curtailed discretionary demand ≈ $840/ML; one severe-shortage day ≈ $83,300 (on top of the water terms). Hard constraints (negative budget, capacity violation) are infeasible and never traded off. Weights and normalization constants are published with results, with raw term values reported alongside normalized scores.
 
 ### 9.3 Variants
 
 | Variant | Decision method | v1? |
 |---|---|---|
 | A | Fixed rule-based controller (threshold restrictions + repair when affordable) | ✅ |
+| A+ | Static rule found at the Phase 2 gate: restriction level 3 always, plus the emergency repair once a failure unlocks it and the budget covers it; family-blind. Reported alongside every comparison; also the default rollout base policy (§7) | ✅ |
 | B | LLM with observations and forecasts, **no** simulation tool | ✅ |
 | C | Non-LLM search: successive halving over a discretized plan library under the same 100-rollout budget | ✅ |
 | C* | Exhaustive search over the plan library (unbudgeted reference ceiling) | ✅ |
 | D | LLM planning with counterfactual simulation | ✅ |
 | E | D + persistent cross-episode memory | v2 |
 
-Report LLM calls, tokens, wall-clock time and fallback rate separately from rollout counts.
+Report LLM calls, tokens, wall-clock time and fallback rate separately from rollout counts. The primary analysis (§9.1, D vs C) is unchanged by A+; A+ is reported next to every comparison as the strongest known static policy.
 
 ### 9.4 Experiment grid
 
@@ -282,6 +322,12 @@ Report LLM calls, tokens, wall-clock time and fallback rate separately from roll
 ### 9.6 Reporting
 
 Paired differences with intervals, failure rates, fallback rates, and representative **unsuccessful** decisions alongside successes. Log model/version, prompts, config hashes and seeds for every run. Results are resumable (append-only JSONL keyed by run ID).
+
+### 9.7 Known limitations
+
+- **Repair valuation.** Repair costs are charged in full while only the benefit within the 90-day episode is counted, which likely undervalues repairs (their leakage reduction persists beyond the episode). This is one reason search that buys repairs loses to the no-repair static rule A+. v2 extension: amortized capital cost (charge repairs over their service life).
+- **Static rule beats search (Phase 2 finding).** A family-blind static rule (r3 + emergency repair on failure) outperforms C* out of sample; search over the plan library overspends on repairs/imports under the 90-day objective. Results are reported with A+ alongside so this is visible.
+- Observed demand under shortfall is a lower bound (meters show served water only), so forecasts can understate an ongoing surge when supply binds.
 
 ## 10. Web application (v1: 2D replay)
 
@@ -350,7 +396,7 @@ One phase per Claude Code session (or several sessions). Do not start the next p
 | 6 | 6.5–7 | Report, README, architecture diagram, demo video, post | Every claim traces to a result file; limitations documented |
 
 **Go/no-go gates**
-- **End of Phase 2 — decision relevance:** across development seeds, C* must select different best plans in different scenarios, and C must beat A on average. If not, retune dynamics/costs before building the agent.
+- **End of Phase 2 — decision relevance (v0.3 targets, development seeds only, per family):** the no-change policy has essential shortfall or ≥ 1 severe day in ≥ 60% of seeds; C* reduces mean essential shortfall by ≥ 70% vs no-change (the binary no-shortfall rate is also reported); the median best–worst plan spread within a decision is reported; C* selects different best plans across seeds and across families, counted over all decisions; the best family-blind fixed policy (one plan re-issued at every decision, selected on dev seeds 0–4 by mean A-normalized score across families) is compared with C* on dev seeds 5–9 (target: C* better by ≥ 10% in 3 of 4 families) — **reported as a finding, not gating** (owner decision at the end of Phase 2; outcome: a family-blind static rule (r3 + emergency repair on failure) outperforms C* out of sample; search over the plan library overspends on repairs/imports under the 90-day objective); C beats A on average (reported). Gate output reports day-90 storage per variant, raw terms, normalized scores and C* decision time. If the gate fails, propose a retune and apply it only with approval.
 - **End of Phase 3 — runtime:** measured calls/episode and seconds/call must make the Phase 4 grid feasible; otherwise reduce seeds and record the change before running.
 
 **v2 extensions (after v1 is published)**
@@ -358,6 +404,7 @@ One phase per Claude Code session (or several sessions). Do not start the next p
 - Variant E: persistent memory with a separately defined sequential-scenario protocol and no test leakage (~2 weeks).
 - Learned surrogate: train a small neural model of the dynamics, let the agent plan with it, and measure the decision-quality cost (~1–2 weeks).
 - Run the agent on an established water modelling tool (e.g., Pywr or WNTR) via an adapter to test generality (~2 weeks).
+- Amortized capital cost for repairs, so long-lived investments are not undervalued by the 90-day episode (§9.7).
 
 ## 14. Rules for Claude Code
 

@@ -1,0 +1,33 @@
+# BUTTERFLY agent configuration: Variant A rule controller and the C / C* search baselines.
+
+rule_controller:
+  level1_below_storage_frac: 0.60   # fraction of capacity; below -> restriction level >= 1
+  level2_below_storage_frac: 0.40   # fraction of capacity; below -> restriction level >= 2
+  level3_below_storage_frac: 0.25   # fraction of capacity; below -> restriction level 3
+  relax_hysteresis_frac: 0.05       # fraction of capacity required above a threshold before relaxing
+  repair_reserve_frac: 0.20         # fraction of initial budget kept in reserve after a repair
+
+# Variant A+ (SPEC.md v0.3 §9.3): the static rule found at the Phase 2 gate. Holds one
+# restriction level always and starts the emergency repair once a failure unlocks it,
+# if the budget covers it. No other repairs, no imports.
+static_rule:
+  restriction_level: 3              # level held at every decision (0-3)
+  emergency_repair: true            # start the emergency repair when unlocked and affordable
+
+# Variants C / C* (SPEC.md §9.3): search over a discretized plan library.
+# A plan holds one restriction level over the horizon, plus at most one repair and one import
+# started on the decision day. District priorities are left unchanged.
+search:
+  forecast_samples: 10              # count; shared by every plan in a decision (CRN)
+  rollout_budget: 100               # rollouts per decision for Variant C
+  halving_eta: 3                    # successive-halving keep ratio (keep 1/eta per round)
+  # Rollout base policy after the candidate plan's first interval (SPEC.md v0.3 §7):
+  # a_plus = Variant A+ (default: the strongest known static policy; the rollout algorithm
+  # improves on its base policy); rule_controller = Variant A; hold_plan = open loop.
+  rollout_base_policy: a_plus
+plan_library:
+  restriction_levels: [0, 1, 2, 3]  # levels offered
+  include_repairs: true             # each currently available repair is one option (plus none)
+  imports:                          # import options (plus none)
+    - {volume_ml: 300.0, days: 30}  # ML, days -> 10 ML/day
+    - {volume_ml: 900.0, days: 30}  # ML, days -> 30 ML/day (the daily cap)

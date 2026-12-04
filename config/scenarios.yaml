@@ -1,0 +1,56 @@
+# BUTTERFLY scenario families and model-mismatch levels (SPEC.md §6.3, §9.4).
+# Values marked 'retune_v1' were changed at the Phase 2 decision-relevance gate (approved).
+# Ranges [low, high] are sampled once per seed from the WORLD stream.
+# Units: ML, $, days.
+
+families:
+  drought:
+    initial_storage_frac: 0.42       # fraction of capacity  (retune_v1: was 0.50)
+    inflow_mean_ml_per_day: 35.0     # ML/day                (retune_v1: was 38.0)
+  demand_surge:
+    initial_storage_frac: 0.40       # fraction of capacity  (retune_v1: was 0.55)
+    inflow_mean_ml_per_day: 65.0     # ML/day                (retune_v1: was 75.0)
+    demand_surge:
+      start_day: [15, 40]            # day index
+      duration_days: [14, 28]        # days
+      multiplier: [1.25, 1.45]       # dimensionless, scales essential and discretionary demand
+  pipe_failure:
+    initial_storage_frac: 0.55       # fraction of capacity
+    inflow_mean_ml_per_day: 80.0     # ML/day
+    import_delivery_point: district  # retune_v1: tankers deliver straight to districts
+    pipe_failure:
+      day: [10, 50]                  # day index
+      leakage_increase: [0.10, 0.18] # absolute fraction points added to leakage
+      q_max_factor: [0.40, 0.55]     # dimensionless (retune_v1: was [0.6, 0.8])
+  combined:
+    initial_storage_frac: 0.50       # fraction of capacity
+    inflow_mean_ml_per_day: 50.0     # ML/day
+    import_delivery_point: district  # retune_v1
+    demand_surge:
+      start_day: [20, 45]            # day index
+      duration_days: [10, 20]        # days
+      multiplier: [1.10, 1.25]       # dimensionless
+    pipe_failure:
+      day: [15, 55]                  # day index
+      leakage_increase: [0.08, 0.14] # absolute fraction points
+      q_max_factor: [0.40, 0.55]     # dimensionless (retune_v1: was [0.7, 0.85])
+
+# Errors are sampled once per episode from the MISMATCH stream.
+# leakage / elasticity / forecast bias: random sign x magnitude ~ U[0.5x, x] (relative).
+# repair delay: uniform integer in [0, max] days, per project; true duration = nominal + delay.
+mismatch_levels:
+  none:
+    leakage_error_frac: 0.0          # relative
+    elasticity_error_frac: 0.0       # relative
+    repair_delay_max_days: 0         # days
+    forecast_bias_frac: 0.0          # relative, applied to forecast inflow
+  moderate:
+    leakage_error_frac: 0.20
+    elasticity_error_frac: 0.30
+    repair_delay_max_days: 5
+    forecast_bias_frac: 0.10
+  severe:
+    leakage_error_frac: 0.40
+    elasticity_error_frac: 0.60
+    repair_delay_max_days: 14
+    forecast_bias_frac: 0.25
