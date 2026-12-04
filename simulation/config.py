@@ -309,11 +309,37 @@ class StaticRuleConfig(StrictModel):
     emergency_repair: bool
 
 
+class LLMConfig(StrictModel):
+    backend: Literal["mock", "local", "hosted"]
+    model: str = Field(min_length=1)
+    temperature: float = Field(ge=0, le=2)
+    max_tokens: int = Field(ge=1)
+    prompt_version: str = Field(min_length=1)
+    max_retries: int = Field(ge=0)
+    max_llm_calls_per_decision: int = Field(ge=1)
+    max_tool_calls_per_decision: int = Field(ge=1)
+    plans_per_proposal_min: int = Field(ge=1)
+    plans_per_proposal_max: int = Field(ge=1)
+    revision_rounds: int = Field(ge=0, le=1)
+    revision_plans_max: int = Field(ge=1)
+    history_days: int = Field(ge=0)
+    compare_score_decimals: int = Field(ge=0)
+    compare_ml_decimals: int = Field(ge=0)
+    cache_path: str
+
+    @model_validator(mode="after")
+    def _ranges(self) -> Self:
+        if self.plans_per_proposal_min > self.plans_per_proposal_max:
+            raise ValueError("plans_per_proposal_min must not exceed plans_per_proposal_max")
+        return self
+
+
 class AgentConfig(StrictModel):
     rule_controller: RuleControllerConfig
     static_rule: StaticRuleConfig
     search: SearchConfig
     plan_library: PlanLibraryConfig
+    llm: LLMConfig
 
 
 # --------------------------------------------------------------------------- experiments

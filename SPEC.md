@@ -2,12 +2,30 @@
 
 > What if an AI agent could test possible futures before making a decision?
 
-**Status:** Project specification · v0.3 (supersedes v0.2)
+**Status:** Project specification · v0.3.1 (supersedes v0.3)
 **Scope of this version:** v1 = a complete, evaluated, publicly demoable system. Anything marked **v2** is a stretch goal and must not start until v1 is finished.
 
 ---
 
 ## 0. Changelog
+
+### v0.3.1 (Phase 3a: tools, planner loop, decision gate; approved by the project owner)
+
+The primary analysis (§9.1) is **unchanged**. D's plans are restricted to Variant C's plan library, so D vs C compares decision-making in one plan space.
+
+| Change | Reason | Where |
+|---|---|---|
+| **Fallback is Variant A+** (static rule, zero rollouts) instead of "the Variant C choice". Fallback rate reported per variant and per family | Falling back to C would blur the D vs C comparison and give B simulation through the fallback | §8.2, §9.3 |
+| **Staged loop** for the experiments: code calls the tools, the LLM only chooses. Free-form tool calling is deferred to the MCP server (Phase 3c) and is not part of the experiments | Reliable with small local models; fixed calls per decision; one registry keeps MCP parity | §8.2 |
+| **D allocates its rollout budget:** each proposed plan carries `n_samples` (1–10); code checks the total fits the 100-rollout budget; the no-change baseline gets the smallest `n_samples` the LLM gave (minimum 1) | Gives the LLM a real decision (screen many plans cheaply or test few carefully) under the same budget as C | §8.1, §8.2 |
+| `simulate_plan(plan, n_samples)`: no `horizon` argument (fixed to the rest of the episode, §5); samples are the decision's shared forecast samples, first n | The horizon is locked, and common random numbers with C require the shared samples | §8.1 |
+| `compare_plans(plan_ids)` takes plan ids simulated in this decision (not branch ids) and ranks a subset on the samples that subset shares; after a revision the table is a head-to-head of the revised plans. Rows show the paired difference to the best plan ± standard error, the bad-tail score and essential shortfall | Branches are per sample, too fine-grained for the LLM. Ranking unequal sample sets by their own means was biased (found in the Phase 3a smoke transcript) | §8.1 |
+| `get_history` reports the world gate's verdict and reason for each past decision (policies may observe verdicts; reasons name only observable quantities) | The planner's own pre-check is not what happened | §8.1 |
+| **Decision gate in `simulation/gate.py`** (not `agents/decision_gate.py`); the world loop calls it for every variant. A decision is accepted or rejected **as a whole** | `simulation/` may not import `agents/`, and every variant's actions must take the one gated path. Atomic decisions make LLM retries clean; A, A+ and C results are unchanged (regression test) | §4, §12 |
+| Clearly infeasible plans (unaffordable, repair not available, import over cap) are rejected at validation, before any rollouts, with the reason shown to the LLM | No rollouts wasted on plans the gate would refuse | §8.2 |
+| Tool outputs carry units (ML, $, days) in field names and descriptions, and never name the scenario family, a seed or the config hash (tested) | The LLM must read quantities correctly and must not learn hidden labels | §8.1 |
+| **Fixed-plan reference under atomic decisions:** the Phase 2 gate's fixed open-loop candidates re-issue their whole decision each time; when the re-ordered import breaks the delivery cap the gate now rejects the whole decision (restriction and repair included), where the old loop skipped only the import. Rerun with base A+: every reported per-family result, the selected fixed plan (`r3\|emergency_main\|-`, same score) and the pass status are identical; 23 of 60 non-selected candidate selection scores change. The rerun (`results/gate_v03d_aplus_recheck.json`) is the new reference | One gated path to the world for every policy, including diagnostics | §12, Phase 2 gate |
+| **Not built, noted for later:** richer conditional plans (e.g. "import if storage < 30%") as an optional exploratory variant outside the primary analysis | C's library cannot express them, so they cannot enter the D vs C comparison | §9.3 |
 
 ### v0.3 (Phase 2 decision-relevance gate; approved by the project owner)
 
@@ -228,20 +246,25 @@ The planner's forecast model is public and **identical for every scenario family
 | `observe_world()` | Current permitted observations |
 | `get_forecast()` | Probabilistic inflow/demand forecast (samples or quantiles) |
 | `list_actions()` | Valid actions, current costs and constraints |
-| `simulate_plan(plan, horizon, n_samples)` | Run isolated rollouts on the planning model; charges the rollout budget |
-| `compare_plans(branch_ids)` | Deterministic metrics, tail risk, violations |
-| `get_history(days)` | Past observations and the outcomes of earlier decisions (lets the agent notice mismatch) |
+| `simulate_plan(plan, n_samples)` | Roll the plan out on the first `n_samples` (1–10) of the decision's shared forecast samples, to the end of the episode, on the planning model with base policy A+ after the first replan point (§7). Charges one rollout per new sample to the decision's 100-rollout budget (the same as C); samples already run are not charged again |
+| `compare_plans(plan_ids)` | Head-to-head table of any subset of the plans simulated in this decision, ranked on the samples **those plans** share (paired, common random numbers). Per plan: mean on shared samples, mean on all its samples, 90th-percentile (bad-tail) score on shared samples, paired difference to the best plan with its standard error, mean essential shortfall and spend. Numbers rounded for compactness (precision in `config/agent.yaml`). All numbers computed by code |
+| `get_history(days)` | Past observations and earlier decisions with the **world decision gate's verdict and reason** (lets the agent notice mismatch and rejected decisions) |
 | `propose_commit(plan_id, rationale)` | Submit to the decision gate |
 
-All tool inputs/outputs are Pydantic models. The registry enforces call limits, the rollout budget, timeouts and isolation.
+All tool inputs/outputs are Pydantic models, with units (ML, $, days) in field names and descriptions. The registry (`agents/tools.py`) enforces the per-variant tool set (B has no `simulate_plan` or `compare_plans`), call limits, the rollout budget, plan-space validity and isolation: it is built from planner-side data only (observation, planning and forecast models, shared forecast samples, public config). Tool outputs never name the scenario family, a seed or the config hash. Bad calls return a typed error instead of raising.
 
 ### 8.2 Planning loop
 
-Explicit bounded loop (no framework required; LangGraph optional):
-observe → forecast → propose 3–5 plans → simulate → compare → optionally revise once → commit.
+Explicit bounded, **staged** loop: code calls the tools, the LLM only chooses (free-form tool calling is available through the MCP server in Phase 3c and is not part of the experiments):
 
-- Structured outputs for plans and decisions.
-- Invalid output ⇒ one bounded retry ⇒ deterministic fallback (the Variant C choice). Fallback rate is a reported metric.
+1. Code calls `observe_world`, `get_forecast`, `list_actions` and `get_history` and puts their outputs in the prompt.
+2. **D:** the LLM proposes 3–5 plans from C's plan library, each with `n_samples` (1–10). Code validates the plan space, feasibility and that the rollouts fit the budget, adds the no-change baseline (with the smallest `n_samples` given, minimum 1), simulates every plan and ranks them with `compare_plans`.
+3. **D:** the LLM commits a simulated plan (or the baseline), or revises once with new plans and sample counts (samples already run are not charged again), sees a head-to-head table of the revised plans, and then must commit (any plan simulated in the decision).
+   **B:** the LLM commits one plan from the context alone.
+4. `propose_commit` checks the plan against hard constraints in code; the world applies it only through the decision gate (`simulation/gate.py`).
+
+- Structured outputs (one JSON object per step) for plans and decisions.
+- Invalid output (unparseable, schema-invalid, outside the plan space, infeasible, over budget, committing an unsimulated plan, backend error) ⇒ one bounded retry with the error shown ⇒ deterministic fallback to **Variant A+** (zero rollouts). Exceeding the LLM-call limit also falls back. Fallback rate is reported per variant and per family.
 - Record a concise decision rationale, tool calls and evidence references. Do not require or expose private chain-of-thought.
 - The LLM recommends; code enforces hard constraints and computes all scores.
 
@@ -301,7 +324,7 @@ v0.3 weights are the v0.2 weights × 0.9 plus 0.10 for the terminal reserve term
 | D | LLM planning with counterfactual simulation | ✅ |
 | E | D + persistent cross-episode memory | v2 |
 
-Report LLM calls, tokens, wall-clock time and fallback rate separately from rollout counts. The primary analysis (§9.1, D vs C) is unchanged by A+; A+ is reported next to every comparison as the strongest known static policy.
+Report LLM calls, tokens, wall-clock time and fallback rate (per variant and per family) separately from rollout counts. Optional later exploratory variant, outside the primary analysis and not built: D with richer conditional plans (e.g. "import if storage < 30%"), which C's library cannot express. The primary analysis (§9.1, D vs C) is unchanged by A+; A+ is reported next to every comparison as the strongest known static policy.
 
 ### 9.4 Experiment grid
 
@@ -368,9 +391,9 @@ CPU-only, open-source dependencies. The mock client and fallback let the whole s
 butterfly/
   SPEC.md  CLAUDE.md  README.md
   config/            world.yaml  agent.yaml  scenarios.yaml  experiments.yaml
-  simulation/        state.py  engine.py  actions.py  scenarios.py  forecast.py  mismatch.py
+  simulation/        state.py  engine.py  actions.py  scenarios.py  forecast.py  mismatch.py  gate.py
   counterfactual/    snapshots.py  branches.py  evaluate.py
-  agents/            tools.py  planner.py  schemas.py  decision_gate.py  baselines.py  llm_clients.py
+  agents/            tools.py  planner.py  schemas.py  prompts.py  baselines.py  search.py  llm_clients.py
   mcp_server/        server.py
   telemetry/         tracing.py
   experiments/       run.py  analyze.py

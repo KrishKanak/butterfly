@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from simulation.actions import Action, Applied, apply_action
+from simulation import gate
+from simulation.actions import Action
 from simulation.config import ScenariosConfig, WorldConfig, config_hash
 from simulation.engine import step
 from simulation.forecast import ForecastModel, build_forecast_model
@@ -20,7 +21,13 @@ from simulation.mismatch import (
     true_params,
 )
 from simulation.observe import ObservationNoise, build_observation_noise, observe
-from simulation.replan import Policy, low_storage_armed_next, replan_reason
+from simulation.replan import (
+    DailyObserver,
+    GateObserver,
+    Policy,
+    low_storage_armed_next,
+    replan_reason,
+)
 from simulation.rng import Stream, stream_rng
 from simulation.scenarios import Exogenous, build_exogenous
 from simulation.state import Observation, SimState, StepRecord, WorldParams, initial_state
@@ -97,7 +104,8 @@ class DecisionLog:
     day: int
     reason: str
     actions: tuple[Action, ...]
-    outcomes: tuple[str, ...]  # "applied" or the rejection reason, per action
+    # per action: "applied", or "rejected: <reason>" (the gate accepts or rejects a decision whole)
+    outcomes: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,17 +128,19 @@ def run_episode(ep: Episode, policy: Policy) -> EpisodeResult:
     for day in range(ep.world_cfg.episode_days):
         obs = observe(state, ep.params.capacity_ml, prev_rec, ep.noise)
         observations.append(obs)
+        if isinstance(policy, DailyObserver):
+            policy.observe_day(obs)
         reason = replan_reason(obs, last_replan, low_armed, ep.world_cfg)
         low_armed = low_storage_armed_next(low_armed, obs.storage_frac, ep.world_cfg)
         if reason is not None:
             last_replan = day
-            actions = tuple(policy.decide(obs))
-            outcomes: list[str] = []
-            for action in actions:
-                result = apply_action(state, action, ep.params)
-                outcomes.append("applied" if isinstance(result, Applied) else result.reason)
-                state = result.state
-            decisions.append(DecisionLog(day, reason, actions, tuple(outcomes)))
+            verdict = gate.check(state, tuple(policy.decide(obs)), ep.params)
+            state = verdict.state  # unchanged if the gate rejected the decision
+            if isinstance(policy, GateObserver):
+                policy.on_gate_verdict(day, verdict.accepted, verdict.reason)
+            outcome = "applied" if verdict.accepted else f"rejected: {verdict.reason}"
+            actions = verdict.actions
+            decisions.append(DecisionLog(day, reason, actions, (outcome,) * len(actions)))
         state, prev_rec = step(
             state, ep.params, exo.inflow_ml[day], exo.demand_mult[day], exo.failure
         )

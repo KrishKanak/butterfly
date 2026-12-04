@@ -8,7 +8,7 @@ real loop would replan.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from simulation.actions import Action
 from simulation.state import Observation
@@ -16,6 +16,21 @@ from simulation.state import Observation
 
 class Policy(Protocol):
     def decide(self, obs: Observation) -> Sequence[Action]: ...
+
+
+@runtime_checkable
+class DailyObserver(Protocol):
+    """Optional: a policy that also sees each day's observation (e.g. to answer
+    ``get_history``). Called before ``decide`` on decision days."""
+
+    def observe_day(self, obs: Observation) -> None: ...
+
+
+@runtime_checkable
+class GateObserver(Protocol):
+    """Optional: a policy told the world gate's verdict on each of its decisions."""
+
+    def on_gate_verdict(self, day: int, accepted: bool, reason: str | None) -> None: ...
 
 
 class ReplanRule(Protocol):

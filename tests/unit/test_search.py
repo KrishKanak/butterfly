@@ -20,6 +20,7 @@ from agents.search import (
 from counterfactual.branches import BranchManager, Plan, RolloutBudget
 from counterfactual.evaluate import Objective
 from counterfactual.snapshots import take_snapshot
+from simulation.actions import StartRepair
 from simulation.config import AgentConfig, ScenariosConfig, WorldConfig, load_experiments
 from simulation.forecast import Forecaster
 from simulation.observe import observe
@@ -165,9 +166,9 @@ def test_fixed_plan_library_and_policy(agent_cfg: AgentConfig, obs: Observation)
     assert pol.decide(obs) == p.actions() == pol.decide(dataclasses.replace(obs, day=40))
 
 
-def test_fixed_policy_runs_with_rejections(ep: Episode) -> None:
-    """Re-issuing a repair each decision is rejected harmlessly after the first time."""
+def test_fixed_policy_requests_repair_only_while_available(ep: Episode) -> None:
+    """The repair is started once; later decisions hold the restriction and pass the gate."""
     res = run_episode(ep, FixedPlanPolicy(Plan(restriction=1, repair="south_ring")))
-    outcomes = [o for d in res.decisions for o in d.outcomes]
-    assert outcomes.count("applied") >= len(res.decisions) + 1  # restriction each time + repair
-    assert any(o != "applied" for o in outcomes)
+    starts = [d for d in res.decisions if StartRepair(project_id="south_ring") in d.actions]
+    assert len(starts) == 1
+    assert all(o == "applied" for d in res.decisions for o in d.outcomes)
