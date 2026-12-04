@@ -5,7 +5,7 @@ import dataclasses
 import pytest
 
 from counterfactual.branches import BranchManager, BudgetExceededError, Plan, RolloutBudget
-from counterfactual.evaluate import Terms, objective, terms_from_records
+from counterfactual.evaluate import Objective
 from counterfactual.snapshots import take_snapshot
 from simulation.actions import OrderImport, SetRestriction, StartRepair
 from simulation.config import ScenariosConfig, WorldConfig, load_experiments
@@ -15,19 +15,18 @@ from simulation.rollout import rollout
 from simulation.runner import Episode, make_episode
 from simulation.state import Observation, canonical_json
 
-SCALE = Terms(43.0, 45.0, 4.2e6, 1.0, 0.2)
-WEIGHTS = load_experiments().objective.weights
+
+def objective(ep: Episode) -> Objective:
+    return Objective.from_config(ep.world_cfg, load_experiments().objective)
 
 
 def manager(ep: Episode, obs: Observation, limit: int | None = None) -> BranchManager:
-    fc = Forecaster(ep.planning_model, ep.seed).forecast(obs, 30, 10)
+    fc = Forecaster(ep.forecast_model, ep.seed).forecast(obs, 30, 10)
     return BranchManager(
         take_snapshot(obs),
         ep.planning_model,
         fc,
-        WEIGHTS,
-        SCALE,
-        ep.world_cfg.severe_shortage_storage_frac,
+        objective(ep),
         RolloutBudget(limit),
         ep.config_hash,
     )
@@ -89,11 +88,19 @@ def test_branch_score_matches_manual_rollout(ep: Episode, obs: Observation) -> N
     mgr = manager(ep, obs)
     plan = Plan(restriction=2, repair="south_ring")
     (branch,) = mgr.simulate(plan, [4])
-    fc = Forecaster(ep.planning_model, ep.seed).forecast(obs, 30, 10)
-    r = rollout(obs, ep.planning_model, fc.inflow_ml[4], fc.demand_mult[4], {0: plan.actions()})
-    t = terms_from_records(r.records, r.final_state.spend_usd - obs.spend_usd, obs.capacity_ml, 0.1)
+    fc = Forecaster(ep.forecast_model, ep.seed).forecast(obs, 30, 10)
+    r = rollout(
+        obs,
+        ep.planning_model,
+        fc.inflow_ml[4],
+        fc.demand_mult[4],
+        {0: plan.actions()},
+        fc.failures[4],
+    )
+    obj = objective(ep)
+    t = obj.terms(r.records, r.final_state.spend_usd - obs.spend_usd)
     assert branch.terms == t
-    assert branch.score == objective(t, WEIGHTS, SCALE)
+    assert branch.score == obj.score(t)
     assert branch.terms.spend_usd == 3_000_000.0
 
 

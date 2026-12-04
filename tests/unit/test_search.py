@@ -16,7 +16,7 @@ from agents.search import (
     successive_halving,
 )
 from counterfactual.branches import BranchManager, Plan, RolloutBudget
-from counterfactual.evaluate import Terms
+from counterfactual.evaluate import Objective
 from counterfactual.snapshots import take_snapshot
 from simulation.config import AgentConfig, ScenariosConfig, WorldConfig, load_experiments
 from simulation.forecast import Forecaster
@@ -24,8 +24,7 @@ from simulation.observe import observe
 from simulation.runner import Episode, make_episode, run_episode
 from simulation.state import Observation
 
-SCALE = Terms(43.0, 45.0, 4.2e6, 1.0, 0.2)
-WEIGHTS = load_experiments().objective.weights
+OBJ_CFG = load_experiments().objective
 
 
 @pytest.fixture
@@ -39,10 +38,9 @@ def obs(ep: Episode) -> Observation:
 
 
 def mgr_for(ep: Episode, obs: Observation, limit: int | None) -> BranchManager:
-    fc = Forecaster(ep.planning_model, ep.seed).forecast(obs, 30, 10)
-    return BranchManager(
-        take_snapshot(obs), ep.planning_model, fc, WEIGHTS, SCALE, 0.1, RolloutBudget(limit), "h"
-    )
+    fc = Forecaster(ep.forecast_model, ep.seed).forecast(obs, 30, 10)
+    obj = Objective.from_config(ep.world_cfg, OBJ_CFG)
+    return BranchManager(take_snapshot(obs), ep.planning_model, fc, obj, RolloutBudget(limit), "h")
 
 
 def policy(
@@ -51,14 +49,12 @@ def policy(
     return SearchPolicy(
         method,
         ep.planning_model,
-        Forecaster(ep.planning_model, ep.seed),
+        Forecaster(ep.forecast_model, ep.seed),
         agent_cfg.search,
         agent_cfg.plan_library,
-        WEIGHTS,
-        SCALE,
+        Objective.from_config(ep.world_cfg, OBJ_CFG),
         30,
         90,
-        0.1,
         ep.config_hash,
     )
 
@@ -146,8 +142,11 @@ def test_search_policy_cannot_receive_world_or_seed(ep: Episode) -> None:
     assert "seed" not in params and "root_seed" not in params
     assert Episode not in hints.values()
     assert hints["forecaster"] is Forecaster
-    public = [a for a in dir(Forecaster(ep.planning_model, ep.seed)) if not a.startswith("_")]
-    assert public == ["forecast"]  # the root seed is not reachable through the public API
+    public = [a for a in dir(Forecaster(ep.forecast_model, ep.seed)) if not a.startswith("_")]
+    assert public == [
+        "forecast",
+        "inflow_mean_estimate",
+    ]  # the root seed is not reachable through the public API
 
 
 def test_no_change_policy_does_nothing(obs: Observation) -> None:

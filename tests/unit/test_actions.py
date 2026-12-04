@@ -23,7 +23,7 @@ from simulation.state import SimState, WorldParams, initial_state
 
 @pytest.fixture
 def setup(world_cfg: WorldConfig, scenarios_cfg: ScenariosConfig) -> tuple[WorldParams, SimState]:
-    fam = scenarios_cfg.families["combined"]
+    fam = scenarios_cfg.families["drought"]  # reservoir delivery: the 30 ML/day cap applies
     params = WorldParams.from_config(world_cfg, fam)
     return params, initial_state(params, fam, world_cfg)
 

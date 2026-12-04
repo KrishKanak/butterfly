@@ -13,7 +13,7 @@ from simulation.state import PipeFailure, SimState, WorldParams, initial_state, 
 
 @pytest.fixture
 def setup(world_cfg: WorldConfig, scenarios_cfg: ScenariosConfig) -> tuple[WorldParams, SimState]:
-    fam = scenarios_cfg.families["combined"]
+    fam = scenarios_cfg.families["drought"]  # reservoir delivery (district tests override)
     params = WorldParams.from_config(world_cfg, fam)
     return params, dataclasses.replace(initial_state(params, fam, world_cfg), storage_ml=6000.0)
 

@@ -47,11 +47,11 @@ def main() -> None:
     }
     families_out: dict[str, object] = {}
     cap = world.reservoir.capacity_ml
-    for family, fam in scen.families.items():
+    for family in scen.families:
         ep = make_episode(world, scen, family, args.mismatch, args.seed)
         ctrl = RuleController(
             agent.rule_controller,
-            public_repair_catalog(world, fam),
+            public_repair_catalog(world),
             world.budget.initial_usd,
             world.repairs_max_concurrent,
         )

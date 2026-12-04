@@ -13,6 +13,7 @@ from typing import Protocol
 from simulation.actions import Action, Applied, apply_action
 from simulation.config import ScenariosConfig, WorldConfig, config_hash
 from simulation.engine import step
+from simulation.forecast import ForecastModel, build_forecast_model
 from simulation.mismatch import (
     MismatchDraw,
     PlanningModel,
@@ -40,6 +41,7 @@ class Episode:
     initial_state: SimState
     mismatch: MismatchDraw
     planning_model: PlanningModel
+    forecast_model: ForecastModel
     config_hash: str
 
 
@@ -74,7 +76,8 @@ def make_episode(
         ),
         initial_state=initial_state(params, fam, world_cfg),
         mismatch=draw,
-        planning_model=build_planning_model(nominal, draw, world_cfg, fam),
+        planning_model=build_planning_model(nominal, draw, world_cfg),
+        forecast_model=build_forecast_model(world_cfg, nominal, draw),
         config_hash=config_hash(world_cfg, scenarios_cfg),
     )
 

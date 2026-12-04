@@ -6,12 +6,12 @@ import pytest
 from pydantic import ValidationError
 
 from counterfactual.evaluate import (
+    Objective,
     Terms,
-    build_normalizer,
     mean_terms,
-    objective,
+    normalize_to_reference,
+    physical_scales,
     summarize,
-    terms_from_records,
 )
 from simulation.config import (
     ExperimentsConfig,
@@ -31,13 +31,18 @@ def exp() -> ExperimentsConfig:
 
 
 @pytest.fixture
+def obj(world_cfg: WorldConfig, exp: ExperimentsConfig) -> Objective:
+    return Objective.from_config(world_cfg, exp.objective)
+
+
+@pytest.fixture
 def base_record(world_cfg: WorldConfig, scenarios_cfg: ScenariosConfig) -> StepRecord:
     ep = make_episode(world_cfg, scenarios_cfg, "drought", "none", 0)
     _, rec = step(ep.initial_state, ep.params, 40.0, 1.0)
     return rec
 
 
-def test_terms_hand_computed(base_record: StepRecord) -> None:
+def test_terms_hand_computed(base_record: StepRecord, obj: Objective) -> None:
     ok = dataclasses.replace(base_record, storage_end_ml=5000.0, satisfaction=0.8)
     short = dataclasses.replace(
         base_record,
@@ -47,39 +52,60 @@ def test_terms_hand_computed(base_record: StepRecord) -> None:
         satisfaction=0.6,
     )
     low = dataclasses.replace(base_record, storage_end_ml=1000.0, satisfaction=0.7)  # < 10%
-    t = terms_from_records(
-        [ok, short, low], spend_usd=5e5, capacity_ml=12000.0, severe_storage_frac=0.1
-    )
+    t = obj.terms([ok, short, low], spend_usd=5e5)
     assert t.unmet_essential_ml == 2.0
     assert t.unmet_discretionary_ml == 10.0 + 2 * base_record.unmet_discretionary_ml
     assert t.spend_usd == 5e5
     assert t.severe_shortage_days == 2.0  # essential shortfall day + low-storage day
     assert t.satisfaction_loss == pytest.approx(1 - (0.8 + 0.6 + 0.7) / 3)
+    assert t.terminal_reserve_deficit_ml == pytest.approx(0.25 * 12000.0 - 1000.0)
+    above = obj.terms([ok], spend_usd=0.0)
+    assert above.terminal_reserve_deficit_ml == 0.0  # 5000 ML is above the 3000 ML reserve
 
 
-def test_empty_trajectory_rejected() -> None:
+def test_empty_trajectory_rejected(obj: Objective) -> None:
     with pytest.raises(ValueError):
-        terms_from_records([], 0.0, 1.0, 0.1)
+        obj.terms([], 0.0)
 
 
-def test_objective_weights_and_scales(exp: ExperimentsConfig) -> None:
+def test_physical_scales(world_cfg: WorldConfig) -> None:
+    s = physical_scales(world_cfg, 0.25)
+    ess = sum(d.essential_ml_per_day for d in world_cfg.districts)
+    assert s.unmet_essential_ml == pytest.approx(90 * ess)
+    assert s.spend_usd == world_cfg.budget.initial_usd
+    assert s.severe_shortage_days == 90.0 and s.satisfaction_loss == 1.0
+    assert s.terminal_reserve_deficit_ml == pytest.approx(3000.0)
+
+
+def test_objective_weights_and_scales(obj: Objective) -> None:
+    w = obj.weights
+    assert obj.score(obj.scale) == pytest.approx(1.0)  # one unit of every term scores 1
+    zero = Terms(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    assert obj.score(zero) == 0.0
+    half_reserve = dataclasses.replace(zero, terminal_reserve_deficit_ml=1500.0)
+    assert obj.score(half_reserve) == pytest.approx(0.5 * w.terminal_reserve)
+    ess = dataclasses.replace(zero, unmet_essential_ml=obj.scale.unmet_essential_ml / 10)
+    assert obj.score(ess) == pytest.approx(0.1 * w.unmet_essential)
+
+
+def test_final_weights(exp: ExperimentsConfig) -> None:
     w = exp.objective.weights
-    scale = Terms(10.0, 20.0, 1e6, 2.0, 0.5)
-    t = Terms(5.0, 20.0, 5e5, 1.0, 0.25)
-    expected = 0.45 * 0.5 + 0.15 * 1.0 + 0.20 * 0.5 + 0.15 * 0.5 + 0.05 * 0.5
-    assert objective(t, w, scale) == pytest.approx(expected)
-    assert objective(scale, w, scale) == pytest.approx(1.0)  # the reference scores 1
+    v02 = (0.45, 0.15, 0.20, 0.15, 0.05)
+    got = (w.unmet_essential, w.unmet_discretionary, w.spend, w.severe_shortage_days)
+    assert (*got, w.satisfaction_loss) == pytest.approx(tuple(0.9 * x for x in v02))
+    assert w.terminal_reserve == 0.10
 
 
-def test_normalizer_floors_zero_terms(exp: ExperimentsConfig) -> None:
-    floors = exp.objective.normalizer_floors
-    ref = [Terms(0.0, 100.0, 4e6, 0.0, 0.2), Terms(0.0, 300.0, 2e6, 0.0, 0.1)]
-    scale = build_normalizer(ref, floors)
-    assert scale.unmet_essential_ml == floors.unmet_essential_ml
-    assert scale.severe_shortage_days == floors.severe_shortage_days
-    assert scale.unmet_discretionary_ml == 200.0
-    assert scale.spend_usd == 3e6
-    assert mean_terms(ref).satisfaction_loss == pytest.approx(0.15)
+def test_normalize_to_reference() -> None:
+    assert normalize_to_reference(0.3, 0.6) == pytest.approx(0.5)
+    with pytest.raises(ValueError):
+        normalize_to_reference(0.3, 0.0)
+
+
+def test_mean_terms() -> None:
+    ref = [Terms(0.0, 100.0, 4e6, 0.0, 0.2, 10.0), Terms(2.0, 300.0, 2e6, 1.0, 0.1, 30.0)]
+    m = mean_terms(ref)
+    assert m == Terms(1.0, 200.0, 3e6, 0.5, pytest.approx(0.15), 20.0)  # type: ignore[arg-type]
 
 
 def test_weights_must_sum_to_one(exp: ExperimentsConfig) -> None:

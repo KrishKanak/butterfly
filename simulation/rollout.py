@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from simulation.actions import Action, Rejected, apply_action
 from simulation.engine import step
 from simulation.mismatch import PlanningModel, belief_state
-from simulation.state import Observation, SimState, StepRecord
+from simulation.state import Observation, PipeFailure, SimState, StepRecord
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,10 +28,12 @@ def rollout(
     inflow_ml: Sequence[float],
     demand_mult: Sequence[float],
     actions_by_offset: Mapping[int, Sequence[Action]] | None = None,
+    failure: PipeFailure | None = None,
 ) -> RolloutResult:
     """Simulate ``len(inflow_ml)`` days from the believed current state.
 
-    ``actions_by_offset[k]`` is applied at the start of day ``obs.day + k``.
+    ``actions_by_offset[k]`` is applied at the start of day ``obs.day + k``. ``failure`` is
+    a hypothetical failure drawn by the forecast hazard model, never the world's.
     """
     state = belief_state(obs, model)
     params = model.params
@@ -44,6 +46,6 @@ def rollout(
             if isinstance(result, Rejected):
                 rejections.append(result.reason)
             state = result.state
-        state, rec = step(state, params, inflow, mult)
+        state, rec = step(state, params, inflow, mult, failure)
         records.append(rec)
     return RolloutResult(state, tuple(records), tuple(rejections))

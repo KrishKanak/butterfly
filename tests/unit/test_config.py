@@ -19,7 +19,7 @@ from simulation.state import WorldParams
 
 def test_defaults_load(world_cfg: WorldConfig, scenarios_cfg: ScenariosConfig) -> None:
     assert world_cfg.episode_days == 90
-    assert world_cfg.planning_horizon_days == 30
+    assert world_cfg.planning_horizon_days == 90  # shrinking horizon: rest of episode
     assert world_cfg.replan_every_days == 7
     assert len(world_cfg.districts) == 4
     assert set(scenarios_cfg.families) == {"drought", "demand_surge", "pipe_failure", "combined"}
@@ -109,11 +109,12 @@ def test_config_hash_stable_and_sensitive(world_cfg: WorldConfig) -> None:
 def test_family_can_override_import_delivery_point(
     world_cfg: WorldConfig, scenarios_cfg: ScenariosConfig
 ) -> None:
-    fam = scenarios_cfg.families["pipe_failure"].model_copy(
-        update={"import_delivery_point": "district"}
-    )
+    fam = scenarios_cfg.families["drought"].model_copy(update={"import_delivery_point": "district"})
     params = WorldParams.from_config(world_cfg, fam)
     assert params.import_delivery_point == "district"
     assert params.import_max_ml_per_day == world_cfg.imports.district_max_ml_per_day
-    default = WorldParams.from_config(world_cfg, scenarios_cfg.families["pipe_failure"])
+    default = WorldParams.from_config(world_cfg, scenarios_cfg.families["drought"])
     assert default.import_delivery_point == world_cfg.imports.delivery_point
+    for name in ("pipe_failure", "combined"):  # retune_v1: tankers go straight to districts
+        p = WorldParams.from_config(world_cfg, scenarios_cfg.families[name])
+        assert p.import_delivery_point == "district"

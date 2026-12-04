@@ -77,5 +77,6 @@ def test_belief_state_uses_believed_not_true_values(
     assert b.failure_leakage_add == 0.0  # no failure observed yet
     failed = dataclasses.replace(obs, failure_active=True)
     bf = belief_state(failed, ep.planning_model)
-    assert bf.failure_leakage_add == pytest.approx(0.14)  # midpoint of [0.10, 0.18]
-    assert bf.failure_q_max_factor == pytest.approx(0.7)
+    # midpoints of the public hazard ranges, the same for every family
+    assert bf.failure_leakage_add == pytest.approx(0.13)  # [0.08, 0.18]
+    assert bf.failure_q_max_factor == pytest.approx(0.475)  # [0.40, 0.55]

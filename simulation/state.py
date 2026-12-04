@@ -54,7 +54,6 @@ class WorldParams:
     @classmethod
     def from_config(cls, cfg: WorldConfig, family: ScenarioFamily) -> WorldParams:
         """Nominal (true) parameters for one scenario family."""
-        failure = family.pipe_failure
         delivery = family.import_delivery_point or cfg.imports.delivery_point
         return cls(
             capacity_ml=cfg.reservoir.capacity_ml,
@@ -68,13 +67,10 @@ class WorldParams:
             discretionary_ml=tuple(d.discretionary_ml_per_day for d in cfg.districts),
             repair_ids=(*(r.id for r in cfg.repairs), EMERGENCY_REPAIR_ID),
             repair_reduction=(*(r.leakage_reduction for r in cfg.repairs), 0.0),
-            repair_cost_usd=(
-                *(r.cost_usd for r in cfg.repairs),
-                failure.emergency_repair_cost_usd if failure else 0.0,
-            ),
+            repair_cost_usd=(*(r.cost_usd for r in cfg.repairs), cfg.emergency_repair.cost_usd),
             repair_duration_days=(
                 *(r.duration_days for r in cfg.repairs),
-                failure.emergency_repair_duration_days if failure else 1,
+                cfg.emergency_repair.duration_days,
             ),
             repairs_max_concurrent=cfg.repairs_max_concurrent,
             import_cost_usd_per_ml=cfg.imports.cost_usd_per_ml,

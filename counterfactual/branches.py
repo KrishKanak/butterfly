@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from counterfactual.evaluate import Terms, objective, terms_from_records
+from counterfactual.evaluate import Objective, Terms
 from counterfactual.snapshots import Snapshot
 from simulation.actions import (
     Action,
@@ -22,7 +22,6 @@ from simulation.actions import (
     StartRepair,
     apply_action,
 )
-from simulation.config import ObjectiveWeights
 from simulation.forecast import Forecast
 from simulation.mismatch import PlanningModel, belief_state
 from simulation.rollout import rollout
@@ -95,24 +94,22 @@ class BranchManager:
         snapshot: Snapshot,
         model: PlanningModel,
         forecast: Forecast,
-        weights: ObjectiveWeights,
-        scale: Terms,
-        severe_storage_frac: float,
+        objective: Objective,
         budget: RolloutBudget,
         config_hash: str,
     ) -> None:
         self.snapshot = snapshot
         self._model = model
         self._forecast = forecast
-        self._weights = weights
-        self._scale = scale
-        self._severe = severe_storage_frac
+        self._objective = objective
         self.budget = budget
         self._config_hash = config_hash
         self._model_hash = state_hash(model)[:16]
         self._sample_hashes = tuple(
-            state_hash((inf, dem))[:16]
-            for inf, dem in zip(forecast.inflow_ml, forecast.demand_mult, strict=True)
+            state_hash((inf, dem, fail))[:16]
+            for inf, dem, fail in zip(
+                forecast.inflow_ml, forecast.demand_mult, forecast.failures, strict=True
+            )
         )
         self.branches: list[Branch] = []
 
@@ -142,12 +139,10 @@ class BranchManager:
                 self._forecast.inflow_ml[i],
                 self._forecast.demand_mult[i],
                 {0: plan.actions()},
+                self._forecast.failures[i],
             )
-            terms = terms_from_records(
-                result.records,
-                result.final_state.spend_usd - obs.spend_usd,
-                obs.capacity_ml,
-                self._severe,
+            terms = self._objective.terms(
+                result.records, result.final_state.spend_usd - obs.spend_usd
             )
             branch = Branch(
                 branch_id=f"{self.snapshot.snapshot_id}/{plan.plan_id}/s{i}",
@@ -159,7 +154,7 @@ class BranchManager:
                 model_hash=self._model_hash,
                 config_hash=self._config_hash,
                 terms=terms,
-                score=objective(terms, self._weights, self._scale),
+                score=self._objective.score(terms),
                 violations=len(result.rejections),
             )
             out.append(branch)

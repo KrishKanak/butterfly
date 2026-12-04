@@ -11,15 +11,16 @@ from __future__ import annotations
 
 import math
 import statistics
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 from counterfactual.branches import BranchManager, Plan, RolloutBudget
-from counterfactual.evaluate import PlanEvaluation, Terms, summarize
+from counterfactual.evaluate import Objective, PlanEvaluation, summarize
 from counterfactual.snapshots import take_snapshot
 from simulation.actions import Action
-from simulation.config import ObjectiveWeights, PlanLibraryConfig, SearchConfig
+from simulation.config import PlanLibraryConfig, SearchConfig
 from simulation.forecast import Forecaster
 from simulation.mismatch import PlanningModel
 from simulation.state import Observation
@@ -55,6 +56,7 @@ class DecisionReport:
     chosen_plan_id: str
     evaluations: tuple[PlanEvaluation, ...]  # every plan simulated, with its sample count
     rollouts_used: int
+    decide_seconds: float
     n_feasible: int
     infeasible: tuple[tuple[str, str], ...]  # (plan_id, reason)
 
@@ -139,11 +141,9 @@ class SearchPolicy:
         forecaster: Forecaster,
         search: SearchConfig,
         library: PlanLibraryConfig,
-        weights: ObjectiveWeights,
-        scale: Terms,
+        objective: Objective,
         horizon_days: int,
         episode_days: int,
-        severe_storage_frac: float,
         config_hash: str,
     ) -> None:
         self.method = method
@@ -151,15 +151,14 @@ class SearchPolicy:
         self._forecaster = forecaster
         self._search = search
         self._library = library
-        self._weights = weights
-        self._scale = scale
+        self._objective = objective
         self._horizon = horizon_days
         self._episode_days = episode_days
-        self._severe = severe_storage_frac
         self._config_hash = config_hash
         self.reports: list[DecisionReport] = []
 
     def decide(self, obs: Observation) -> Sequence[Action]:
+        started = time.perf_counter()
         horizon = min(self._horizon, self._episode_days - obs.day)
         forecast = self._forecaster.forecast(obs, horizon, self._search.forecast_samples)
         snapshot = take_snapshot(obs)
@@ -168,9 +167,7 @@ class SearchPolicy:
             snapshot,
             self._model,
             forecast,
-            self._weights,
-            self._scale,
-            self._severe,
+            self._objective,
             RolloutBudget(limit),
             self._config_hash,
         )
@@ -194,6 +191,7 @@ class SearchPolicy:
                 chosen_plan_id=chosen.plan_id,
                 evaluations=tuple(summarize(pid, s) for pid, s in acc.items()),
                 rollouts_used=mgr.budget.used,
+                decide_seconds=time.perf_counter() - started,
                 n_feasible=len(feasible),
                 infeasible=tuple(infeasible),
             )

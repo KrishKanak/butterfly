@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from simulation.config import EMERGENCY_REPAIR_ID, MismatchLevel, ScenarioFamily, WorldConfig
+from simulation.config import EMERGENCY_REPAIR_ID, MismatchLevel, WorldConfig
 from simulation.state import Observation, RepairState, SimState, WorldParams
 
 
@@ -71,37 +71,24 @@ def planning_params(nominal: WorldParams, draw: MismatchDraw) -> WorldParams:
 
 @dataclass(frozen=True, slots=True)
 class PlanningModel:
-    """Everything the agent's rollouts may use. Contains no hidden world values."""
+    """Dynamics the agent's rollouts use. Contains no hidden world values and nothing
+    specific to the scenario family beyond operational facts (e.g. import delivery point)."""
 
     params: WorldParams
-    forecast_bias: float
-    inflow_mean_ml_per_day: float  # public climatology of the scenario family
-    inflow_phi: float
-    inflow_sigma: float
-    demand_phi: float
-    demand_sigma: float
-    believed_failure_leakage_add: float  # midpoint of the public scenario range
+    believed_failure_leakage_add: float  # midpoint of the public hazard range
     believed_failure_q_max_factor: float
 
 
 def build_planning_model(
-    nominal: WorldParams, draw: MismatchDraw, cfg: WorldConfig, family: ScenarioFamily
+    nominal: WorldParams, draw: MismatchDraw, cfg: WorldConfig
 ) -> PlanningModel:
-    f = family.pipe_failure
+    h = cfg.forecast.hazards
     return PlanningModel(
         params=planning_params(nominal, draw),
-        forecast_bias=draw.forecast_bias,
-        inflow_mean_ml_per_day=family.inflow_mean_ml_per_day,
-        inflow_phi=cfg.inflow_process.ar1_phi,
-        inflow_sigma=cfg.inflow_process.sigma,
-        demand_phi=cfg.demand.noise.ar1_phi,
-        demand_sigma=cfg.demand.noise.sigma,
-        believed_failure_leakage_add=(
-            0.5 * (f.leakage_increase.low + f.leakage_increase.high) if f else 0.0
-        ),
-        believed_failure_q_max_factor=(
-            0.5 * (f.q_max_factor.low + f.q_max_factor.high) if f else 1.0
-        ),
+        believed_failure_leakage_add=0.5
+        * (h.failure_leakage_increase.low + h.failure_leakage_increase.high),
+        believed_failure_q_max_factor=0.5
+        * (h.failure_q_max_factor.low + h.failure_q_max_factor.high),
     )
 
 

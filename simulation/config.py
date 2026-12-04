@@ -28,6 +28,32 @@ class StrictModel(BaseModel):
 # --------------------------------------------------------------------------- world
 
 
+class FloatRange(StrictModel):
+    low: float
+    high: float
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_pair(cls, value: Any) -> Any:
+        if isinstance(value, list | tuple):
+            pair: list[Any] | tuple[Any, ...] = value  # pyright: ignore[reportUnknownVariableType]
+            if len(pair) != 2:
+                raise ValueError("range must be [low, high]")
+            return {"low": pair[0], "high": pair[1]}
+        return value
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        if self.low > self.high:
+            raise ValueError("range low must be <= high")
+        return self
+
+
+class IntRange(FloatRange):
+    low: int  # pyright: ignore[reportIncompatibleVariableOverride]
+    high: int  # pyright: ignore[reportIncompatibleVariableOverride]
+
+
 class ReservoirConfig(StrictModel):
     capacity_ml: float = Field(gt=0)
 
@@ -113,6 +139,39 @@ class ObservationNoiseConfig(StrictModel):
     inflow_sigma: float = Field(ge=0, le=1)
 
 
+class EmergencyRepairConfig(StrictModel):
+    cost_usd: float = Field(ge=0)
+    duration_days: int = Field(ge=1)
+
+
+class ForecastHazardsConfig(StrictModel):
+    """Public hazard model shared by every family (never per-family, so it cannot leak it)."""
+
+    pipe_failure_daily_prob: float = Field(ge=0, le=1)
+    surge_onset_daily_prob: float = Field(ge=0, le=1)
+    failure_leakage_increase: FloatRange
+    failure_q_max_factor: FloatRange
+    surge_multiplier: FloatRange
+    surge_duration_days: IntRange
+
+    @model_validator(mode="after")
+    def _valid(self) -> Self:
+        if self.failure_leakage_increase.low < 0 or self.surge_duration_days.low < 1:
+            raise ValueError("hazard sizes must be non-negative and durations >= 1")
+        if not (self.failure_q_max_factor.low > 0 and self.failure_q_max_factor.high <= 1):
+            raise ValueError("failure_q_max_factor must lie in (0, 1]")
+        if self.surge_multiplier.low <= 0:
+            raise ValueError("surge_multiplier must be positive")
+        return self
+
+
+class ForecastConfig(StrictModel):
+    inflow_prior_mean_ml_per_day: float = Field(gt=0)
+    inflow_prior_weight_days: float = Field(ge=0)
+    demand_anomaly_decay: float = Field(ge=0, lt=1)
+    hazards: ForecastHazardsConfig
+
+
 class WorldConfig(StrictModel):
     episode_days: int = Field(ge=1)
     planning_horizon_days: int = Field(ge=1)
@@ -127,10 +186,12 @@ class WorldConfig(StrictModel):
     districts: tuple[DistrictConfig, ...] = Field(min_length=1)
     repairs: tuple[RepairConfig, ...]
     repairs_max_concurrent: int = Field(ge=1)
+    emergency_repair: EmergencyRepairConfig
     imports: ImportConfig
     budget: BudgetConfig
     satisfaction: SatisfactionConfig
     observation_noise: ObservationNoiseConfig
+    forecast: ForecastConfig
 
     @model_validator(mode="after")
     def _unique_ids(self) -> Self:
@@ -150,32 +211,6 @@ class WorldConfig(StrictModel):
 # --------------------------------------------------------------------------- scenarios
 
 
-class FloatRange(StrictModel):
-    low: float
-    high: float
-
-    @model_validator(mode="before")
-    @classmethod
-    def _from_pair(cls, value: Any) -> Any:
-        if isinstance(value, list | tuple):
-            pair: list[Any] | tuple[Any, ...] = value  # pyright: ignore[reportUnknownVariableType]
-            if len(pair) != 2:
-                raise ValueError("range must be [low, high]")
-            return {"low": pair[0], "high": pair[1]}
-        return value
-
-    @model_validator(mode="after")
-    def _ordered(self) -> Self:
-        if self.low > self.high:
-            raise ValueError("range low must be <= high")
-        return self
-
-
-class IntRange(FloatRange):
-    low: int  # pyright: ignore[reportIncompatibleVariableOverride]
-    high: int  # pyright: ignore[reportIncompatibleVariableOverride]
-
-
 class DemandSurgeConfig(StrictModel):
     start_day: IntRange
     duration_days: IntRange
@@ -192,8 +227,6 @@ class PipeFailureConfig(StrictModel):
     day: IntRange
     leakage_increase: FloatRange
     q_max_factor: FloatRange
-    emergency_repair_cost_usd: float = Field(ge=0)
-    emergency_repair_duration_days: int = Field(ge=1)
 
     @model_validator(mode="after")
     def _valid(self) -> Self:
@@ -298,6 +331,7 @@ class ObjectiveWeights(StrictModel):
     spend: float = Field(ge=0)
     severe_shortage_days: float = Field(ge=0)
     satisfaction_loss: float = Field(ge=0)
+    terminal_reserve: float = Field(ge=0)
 
     @model_validator(mode="after")
     def _sum_to_one(self) -> Self:
@@ -307,29 +341,21 @@ class ObjectiveWeights(StrictModel):
             + self.spend
             + self.severe_shortage_days
             + self.satisfaction_loss
+            + self.terminal_reserve
         )
         if abs(total - 1.0) > 1e-9:
             raise ValueError("objective weights must sum to 1")
         return self
 
 
-class NormalizerFloors(StrictModel):
-    unmet_essential_ml: float = Field(gt=0)
-    unmet_discretionary_ml: float = Field(gt=0)
-    spend_usd: float = Field(gt=0)
-    severe_shortage_days: float = Field(gt=0)
-    satisfaction_loss: float = Field(gt=0)
-
-
 class ObjectiveConfig(StrictModel):
+    reserve_frac: float = Field(gt=0, lt=1)
     weights: ObjectiveWeights
-    normalizer_floors: NormalizerFloors
 
 
 class GateConfig(StrictModel):
     no_change_failure_frac_min: float = Field(ge=0, le=1)
-    cstar_essential_ok_frac_min: float = Field(ge=0, le=1)
-    spread_min_ratio: float = Field(ge=1)
+    cstar_essential_reduction_min: float = Field(ge=0, le=1)
     min_distinct_best_plans: int = Field(ge=1)
 
 

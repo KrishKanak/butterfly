@@ -1,9 +1,12 @@
-"""Deterministic scoring of simulated outcomes (SPEC.md §9.2).
+"""Deterministic scoring of simulated outcomes (SPEC.md v0.3 §9.2).
 
-objective = sum_i weight_i * term_i / scale_i, lower is better. ``scale_i`` is the
-Variant A dev-seed mean of term i for the scenario family, floored by config so a term
-Variant A never incurs cannot divide by zero. The same function scores 30-day planning
-rollouts and full 90-day episodes; only the records differ.
+raw score = sum_i weight_i * term_i / scale_i, lower is better, with fixed physical scales
+derived from config (``physical_scales``). Reported episode scores divide the raw score by
+Variant A's dev-seed mean raw score for the family (``normalize_to_reference``); planning
+uses the raw score, since dividing by a positive constant never changes a ranking.
+
+The terminal-reserve term penalizes ending below ``reserve_frac * C``. Planning rollouts run
+to the end of the episode, so the same objective scores both plans and episodes.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from simulation.config import NormalizerFloors, ObjectiveWeights
+from simulation.config import ObjectiveConfig, ObjectiveWeights, WorldConfig
 from simulation.state import StepRecord
 
 ESSENTIAL_TOL_ML = 1e-9
@@ -28,30 +31,7 @@ class Terms:
     spend_usd: float
     severe_shortage_days: float
     satisfaction_loss: float
-
-
-def terms_from_records(
-    records: Sequence[StepRecord],
-    spend_usd: float,
-    capacity_ml: float,
-    severe_storage_frac: float,
-) -> Terms:
-    """Outcome terms over ``records``. ``spend_usd`` is the money spent in that window."""
-    if not records:
-        raise ValueError("cannot score an empty trajectory")
-    severe = sum(
-        1
-        for r in records
-        if r.storage_end_ml < severe_storage_frac * capacity_ml
-        or r.unmet_essential_ml > ESSENTIAL_TOL_ML
-    )
-    return Terms(
-        unmet_essential_ml=math.fsum(r.unmet_essential_ml for r in records),
-        unmet_discretionary_ml=math.fsum(r.unmet_discretionary_ml for r in records),
-        spend_usd=spend_usd,
-        severe_shortage_days=float(severe),
-        satisfaction_loss=1.0 - math.fsum(r.satisfaction for r in records) / len(records),
-    )
+    terminal_reserve_deficit_ml: float
 
 
 def mean_terms(items: Sequence[Terms]) -> Terms:
@@ -61,29 +41,77 @@ def mean_terms(items: Sequence[Terms]) -> Terms:
         spend_usd=statistics.fmean(t.spend_usd for t in items),
         severe_shortage_days=statistics.fmean(t.severe_shortage_days for t in items),
         satisfaction_loss=statistics.fmean(t.satisfaction_loss for t in items),
+        terminal_reserve_deficit_ml=statistics.fmean(t.terminal_reserve_deficit_ml for t in items),
     )
 
 
-def build_normalizer(reference: Sequence[Terms], floors: NormalizerFloors) -> Terms:
-    """Per-term scales: mean of the reference (Variant A dev) outcomes, floored."""
-    m = mean_terms(reference)
+def physical_scales(cfg: WorldConfig, reserve_frac: float) -> Terms:
+    """Fixed per-term scales: what one 'unit' of each outcome is."""
+    days = cfg.episode_days
     return Terms(
-        unmet_essential_ml=max(m.unmet_essential_ml, floors.unmet_essential_ml),
-        unmet_discretionary_ml=max(m.unmet_discretionary_ml, floors.unmet_discretionary_ml),
-        spend_usd=max(m.spend_usd, floors.spend_usd),
-        severe_shortage_days=max(m.severe_shortage_days, floors.severe_shortage_days),
-        satisfaction_loss=max(m.satisfaction_loss, floors.satisfaction_loss),
+        unmet_essential_ml=days * math.fsum(d.essential_ml_per_day for d in cfg.districts),
+        unmet_discretionary_ml=days * math.fsum(d.discretionary_ml_per_day for d in cfg.districts),
+        spend_usd=cfg.budget.initial_usd,
+        severe_shortage_days=float(days),
+        satisfaction_loss=1.0,
+        terminal_reserve_deficit_ml=reserve_frac * cfg.reservoir.capacity_ml,
     )
 
 
-def objective(terms: Terms, weights: ObjectiveWeights, scale: Terms) -> float:
-    return (
-        weights.unmet_essential * terms.unmet_essential_ml / scale.unmet_essential_ml
-        + weights.unmet_discretionary * terms.unmet_discretionary_ml / scale.unmet_discretionary_ml
-        + weights.spend * terms.spend_usd / scale.spend_usd
-        + weights.severe_shortage_days * terms.severe_shortage_days / scale.severe_shortage_days
-        + weights.satisfaction_loss * terms.satisfaction_loss / scale.satisfaction_loss
-    )
+@dataclass(frozen=True, slots=True)
+class Objective:
+    weights: ObjectiveWeights
+    scale: Terms
+    capacity_ml: float
+    severe_storage_frac: float
+    reserve_ml: float
+
+    @classmethod
+    def from_config(cls, cfg: WorldConfig, objective: ObjectiveConfig) -> Objective:
+        return cls(
+            weights=objective.weights,
+            scale=physical_scales(cfg, objective.reserve_frac),
+            capacity_ml=cfg.reservoir.capacity_ml,
+            severe_storage_frac=cfg.severe_shortage_storage_frac,
+            reserve_ml=objective.reserve_frac * cfg.reservoir.capacity_ml,
+        )
+
+    def terms(self, records: Sequence[StepRecord], spend_usd: float) -> Terms:
+        """Outcome terms over ``records``; ``spend_usd`` is the money spent in that window."""
+        if not records:
+            raise ValueError("cannot score an empty trajectory")
+        severe_level = self.severe_storage_frac * self.capacity_ml
+        severe = sum(
+            1
+            for r in records
+            if r.storage_end_ml < severe_level or r.unmet_essential_ml > ESSENTIAL_TOL_ML
+        )
+        return Terms(
+            unmet_essential_ml=math.fsum(r.unmet_essential_ml for r in records),
+            unmet_discretionary_ml=math.fsum(r.unmet_discretionary_ml for r in records),
+            spend_usd=spend_usd,
+            severe_shortage_days=float(severe),
+            satisfaction_loss=1.0 - math.fsum(r.satisfaction for r in records) / len(records),
+            terminal_reserve_deficit_ml=max(0.0, self.reserve_ml - records[-1].storage_end_ml),
+        )
+
+    def score(self, t: Terms) -> float:
+        w, s = self.weights, self.scale
+        return (
+            w.unmet_essential * t.unmet_essential_ml / s.unmet_essential_ml
+            + w.unmet_discretionary * t.unmet_discretionary_ml / s.unmet_discretionary_ml
+            + w.spend * t.spend_usd / s.spend_usd
+            + w.severe_shortage_days * t.severe_shortage_days / s.severe_shortage_days
+            + w.satisfaction_loss * t.satisfaction_loss / s.satisfaction_loss
+            + w.terminal_reserve * t.terminal_reserve_deficit_ml / s.terminal_reserve_deficit_ml
+        )
+
+
+def normalize_to_reference(score: float, reference_mean_score: float) -> float:
+    """Episode score relative to the reference (Variant A dev-seed mean): 1.0 = as good as A."""
+    if reference_mean_score <= 0:
+        raise ValueError("reference score must be positive to normalize")
+    return score / reference_mean_score
 
 
 @dataclass(frozen=True, slots=True)

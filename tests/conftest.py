@@ -40,7 +40,7 @@ def make_controller(
 ) -> RuleController:
     return RuleController(
         agent_cfg.rule_controller,
-        public_repair_catalog(world_cfg, scenarios_cfg.families[family]),
+        public_repair_catalog(world_cfg),
         world_cfg.budget.initial_usd,
         world_cfg.repairs_max_concurrent,
     )

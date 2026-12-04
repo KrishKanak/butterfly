@@ -14,7 +14,6 @@ from simulation.actions import Action, SetRestriction, StartRepair
 from simulation.config import (
     EMERGENCY_REPAIR_ID,
     RuleControllerConfig,
-    ScenarioFamily,
     WorldConfig,
 )
 from simulation.state import Observation
@@ -29,12 +28,11 @@ class RepairInfo:
     leakage_reduction: float | None
 
 
-def public_repair_catalog(cfg: WorldConfig, family: ScenarioFamily) -> tuple[RepairInfo, ...]:
+def public_repair_catalog(cfg: WorldConfig) -> tuple[RepairInfo, ...]:
+    """Public repair catalogue. The emergency repair is listed for every family; it becomes
+    available only after a failure."""
     items = [RepairInfo(r.id, r.cost_usd, r.leakage_reduction) for r in cfg.repairs]
-    if family.pipe_failure is not None:
-        items.append(
-            RepairInfo(EMERGENCY_REPAIR_ID, family.pipe_failure.emergency_repair_cost_usd, None)
-        )
+    items.append(RepairInfo(EMERGENCY_REPAIR_ID, cfg.emergency_repair.cost_usd, None))
     return tuple(items)
 
 

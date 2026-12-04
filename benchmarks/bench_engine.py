@@ -64,7 +64,7 @@ def bench_world_episodes(n_episodes: int = 200, repeats: int = 5) -> BenchResult
         for ep in episodes:
             ctrl = RuleController(
                 agent.rule_controller,
-                public_repair_catalog(world, scen.families[fam]),
+                public_repair_catalog(world),
                 world.budget.initial_usd,
                 world.repairs_max_concurrent,
             )
@@ -95,14 +95,16 @@ def bench_decision(repeats: int = 5) -> BenchResult:
     plans = _candidate_plans()
 
     def run() -> int:
-        fc = sample_forecast(ep.planning_model, ep.seed, obs.day, None, horizon, DECISION_SAMPLES)
+        fc = sample_forecast(ep.forecast_model, ep.seed, obs, 50.0, horizon, DECISION_SAMPLES)
         for plan in plans:
             for k in range(DECISION_SAMPLES):
-                rollout(obs, ep.planning_model, fc.inflow_ml[k], fc.demand_mult[k], plan)
+                rollout(
+                    obs, ep.planning_model, fc.inflow_ml[k], fc.demand_mult[k], plan, fc.failures[k]
+                )
         return DECISION_PLANS * DECISION_SAMPLES * horizon
 
     days, t = _time(run, repeats)
-    return BenchResult("decision (100 rollouts x 30 days)", days, t)
+    return BenchResult(f"decision (100 rollouts x {horizon} days)", days, t)
 
 
 def main() -> int:

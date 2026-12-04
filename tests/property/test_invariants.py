@@ -216,7 +216,8 @@ def test_planning_rollouts_never_read_hidden_state(
     obs_a = observe(base, ep.params.capacity_ml, None, ep.noise)
     obs_b = observe(tampered, tampered_params.capacity_ml, None, ep.noise)
     assert obs_a == obs_b
-    fc = sample_forecast(ep.planning_model, ep.seed, obs_a.day, None, 10, 3)
+    fc = sample_forecast(ep.forecast_model, ep.seed, obs_a, 50.0, 10, 3)
+    assert fc == sample_forecast(ep.forecast_model, ep.seed, obs_b, 50.0, 10, 3)
     ra = rollout(obs_a, ep.planning_model, fc.inflow_ml[0], fc.demand_mult[0])
     rb = rollout(obs_b, ep.planning_model, fc.inflow_ml[0], fc.demand_mult[0])
     assert canonical_json(ra.records) == canonical_json(rb.records)

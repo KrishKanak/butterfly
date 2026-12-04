@@ -3,7 +3,7 @@
 # Values are provisional; they are retuned at the Phase 2 decision-relevance gate.
 
 episode_days: 90                 # days
-planning_horizon_days: 30        # days
+planning_horizon_days: 90        # days; shrinking: planning uses min(this, days left in episode)
 replan_every_days: 7             # days
 replan_storage_frac: 0.25        # fraction of capacity; crossing below triggers a replan
 replan_storage_rearm_frac: 0.30  # fraction of capacity; recovering above re-arms that trigger
@@ -39,6 +39,9 @@ repairs:                         # leakage_reduction in absolute fraction points
   - {id: south_ring,    leakage_reduction: 0.05, cost_usd: 3000000.0, duration_days: 14}
   - {id: north_trunk,   leakage_reduction: 0.06, cost_usd: 4000000.0, duration_days: 21}
 repairs_max_concurrent: 2        # count
+emergency_repair:                # unlocked only by a pipe failure; reverses the failure when done
+  cost_usd: 2000000.0            # $
+  duration_days: 10              # days
 
 imports:
   cost_usd_per_ml: 2500.0        # $/ML
@@ -62,3 +65,20 @@ satisfaction:                    # bounded proxy, not a model of human behaviour
 observation_noise:               # multiplicative lognormal measurement noise (mean-preserving)
   delivery_sigma: 0.07           # dimensionless, metered district deliveries
   inflow_sigma: 0.03             # dimensionless, gauged reservoir inflow
+
+# Planner's forecast model (public, forecast-only tunables; identical for every family so the
+# forecast cannot reveal the scenario family).
+forecast:
+  inflow_prior_mean_ml_per_day: 57.5  # ML/day; mean of the four family inflow means (35, 65, 80, 50)
+  inflow_prior_weight_days: 3         # days; shrinkage weight of the prior vs observed inflows
+  demand_anomaly_decay: 0.9           # per day; persistence of an observed demand anomaly
+  hazards:
+    # Daily onset probabilities are set so P(at least one event in 90 days) = 0.5, the share of
+    # families that contain that event (failure: pipe_failure, combined; surge: demand_surge,
+    # combined): p = 1 - 0.5 ** (1 / 90). At most one of each event per forecast sample.
+    pipe_failure_daily_prob: 0.00767  # per day
+    surge_onset_daily_prob: 0.00767   # per day
+    failure_leakage_increase: [0.08, 0.18]  # absolute fraction points; union of family ranges
+    failure_q_max_factor: [0.40, 0.55]      # dimensionless; union of family ranges
+    surge_multiplier: [1.10, 1.45]          # dimensionless; union of family ranges
+    surge_duration_days: [10, 28]           # days; union of family ranges

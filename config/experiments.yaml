@@ -7,26 +7,24 @@ seeds:
 
 gate_mismatch_level: moderate
 
-# SPEC.md §9.2 objective (lower is better). Each term is divided by the Variant A
-# dev-seed mean of that term for the family, floored at the value below so a term that
-# Variant A never incurs (e.g. zero essential shortfall) does not divide by zero.
+# SPEC.md §9.2 objective (lower is better), v0.3. Each term is divided by a fixed physical
+# scale derived from config (see counterfactual/evaluate.py:physical_scales):
+#   unmet essential / discretionary: nominal 90-day demand (ML); spend: initial budget ($);
+#   severe days: episode days; satisfaction loss: 1; terminal reserve deficit: reserve_frac * C.
+# Reported scores divide that total by Variant A's dev-seed mean total for the family.
+# Weights: SPEC.md v0.2 weights x 0.9, plus 0.10 for the terminal reserve term.
 objective:
+  reserve_frac: 0.25                  # fraction of capacity; penalty on max(0, reserve - S_end)
   weights:
-    unmet_essential: 0.45
-    unmet_discretionary: 0.15
-    spend: 0.20
-    severe_shortage_days: 0.15
-    satisfaction_loss: 0.05
-  normalizer_floors:
-    unmet_essential_ml: 43.0          # ML, ~1% of 90-day essential demand
-    unmet_discretionary_ml: 45.0      # ML, ~1% of 90-day discretionary demand
-    spend_usd: 100000.0               # $, 1% of initial budget
-    severe_shortage_days: 1.0         # days
-    satisfaction_loss: 0.01           # dimensionless
+    unmet_essential: 0.405
+    unmet_discretionary: 0.135
+    spend: 0.18
+    severe_shortage_days: 0.135
+    satisfaction_loss: 0.045
+    terminal_reserve: 0.10
 
 # Phase 2 decision-relevance gate (targets set by the project owner, dev seeds only).
 gate:
   no_change_failure_frac_min: 0.60    # no-change: essential shortfall or >=1 severe day
-  cstar_essential_ok_frac_min: 0.70   # C*: no essential shortfall
-  spread_min_ratio: 1.25              # proposed: median worst/best plan objective per decision
+  cstar_essential_reduction_min: 0.70 # C*: 1 - mean essential shortfall / no-change's, per family
   min_distinct_best_plans: 2          # per family, across seeds (first decision)
