@@ -31,3 +31,22 @@ plan_library:
   imports:                          # import options (plus none)
     - {volume_ml: 300.0, days: 30}  # ML, days -> 10 ML/day
     - {volume_ml: 900.0, days: 30}  # ML, days -> 30 ML/day (the daily cap)
+
+# LLM planner, Variants B and D (SPEC.md v0.3 §8). Phase 3a: mock backend only.
+llm:
+  backend: mock                     # mock | local (3b) | hosted (optional; needs owner approval)
+  model: mock-heuristic-v1          # recorded in every result file
+  temperature: 0.0                  # dimensionless
+  max_tokens: 1024                  # tokens per response
+  prompt_version: 3a-1              # bump when prompt templates change
+  max_retries: 1                    # invalid outputs tolerated per decision before fallback (A+)
+  max_llm_calls_per_decision: 6     # count; exceeding it triggers fallback
+  max_tool_calls_per_decision: 30   # count; the registry refuses further calls
+  plans_per_proposal_min: 3         # count of candidate plans (excluding the no-change baseline)
+  plans_per_proposal_max: 5         # count
+  revision_rounds: 1                # count of optional revise steps in D
+  revision_plans_max: 5             # count of plans in a revision
+  history_days: 7                   # days of past observations given in the context
+  compare_score_decimals: 5         # decimal places of scores (points) in compare_plans output
+  compare_ml_decimals: 1            # decimal places of volumes (ML) in compare_plans output
+  cache_path: .cache/llm_responses.jsonl  # git-ignored; responses keyed by (prompt hash, model, params)

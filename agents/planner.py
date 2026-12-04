@@ -1,0 +1,491 @@
+"""LLM planner, Variants B and D (SPEC.md v0.3 §8.2): a staged, bounded loop.
+
+Code orchestrates; the LLM only chooses. Per decision:
+
+1. context: code calls observe_world, get_forecast, list_actions and get_history through
+   the registry and puts the outputs in the prompt;
+2. D: the LLM proposes 3-5 plans and allocates forecast samples to each (``ProposePlans``);
+   code validates the plan space, feasibility and that the rollouts fit the budget, adds the
+   no-change baseline, simulates every plan through ``simulate_plan`` and ranks them with
+   ``compare_plans``;
+3. D: the LLM commits a simulated plan or revises once (``DChoice``); after a revision it
+   must commit (``DFinalCommit``);
+   B: the LLM picks one plan from the context alone (``BCommit``);
+4. ``propose_commit`` checks the plan against hard constraints in code.
+
+Any invalid output (unparseable, schema-invalid, outside the plan space, infeasible, over
+budget, committing an unsimulated plan, a backend error) gets one bounded retry with the
+error message. A second failure, or exceeding the LLM-call limit, falls back to Variant A+
+(the static rule): zero rollouts, so the fallback never gives B simulation and never blurs
+D against C. The world applies the returned actions only through the decision gate.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Literal, TypeVar
+
+from pydantic import BaseModel, ValidationError
+
+from agents.baselines import make_a_plus
+from agents.llm_clients import ChatMessage, LLMClient, LLMClientError, LLMRequest
+from agents.prompts import (
+    ASK_B,
+    ASK_CHOOSE,
+    ASK_FINAL,
+    ASK_PROPOSE,
+    RETRY,
+    SYSTEM_B,
+    SYSTEM_D,
+    context_message,
+    section,
+)
+from agents.schemas import (
+    BCommit,
+    CommitResult,
+    DChoice,
+    DecisionRecord,
+    DFinalCommit,
+    HistoryDecision,
+    LLMCallRecord,
+    PlanRequest,
+    ProposePlans,
+    ToolError,
+    TranscriptMessage,
+)
+from agents.tools import VARIANT_TOOLS, DecisionContext, ToolRegistry, plan_from_spec
+from counterfactual.branches import Plan
+from counterfactual.evaluate import Objective
+from simulation.actions import Action
+from simulation.config import AgentConfig, LLMConfig, PlanLibraryConfig, SearchConfig, WorldConfig
+from simulation.forecast import Forecaster, ForecastModel
+from simulation.mismatch import PlanningModel
+from simulation.replan import Policy, ReplanRule
+from simulation.state import Observation
+
+Variant = Literal["B", "D"]
+T = TypeVar("T")
+M = TypeVar("M", bound=BaseModel)
+_FENCE = re.compile(r"^```(?:json)?\s*\n(.*)\n```$", re.DOTALL)
+
+
+class InvalidOutputError(ValueError):
+    """The LLM's reply is unusable; the message is shown to the LLM on retry."""
+
+
+class _FallbackError(Exception):
+    pass
+
+
+@dataclass
+class _Run:
+    """One decision's conversation and bookkeeping."""
+
+    registry: ToolRegistry
+    messages: list[ChatMessage]
+    llm_calls: list[LLMCallRecord] = field(default_factory=lambda: [])
+    retries: int = 0
+    rationale: str | None = None
+    evidence: list[str] = field(default_factory=lambda: [])
+
+
+class LLMPlannerPolicy:
+    """A ``Policy`` for Variants B and D; also a ``DailyObserver`` (for ``get_history``)."""
+
+    def __init__(
+        self,
+        variant: Variant,
+        client: LLMClient,
+        llm: LLMConfig,
+        search: SearchConfig,
+        library: PlanLibraryConfig,
+        objective: Objective,
+        planning_model: PlanningModel,
+        forecaster: Forecaster,
+        forecast_model: ForecastModel,
+        world: WorldConfig,
+        horizon_days: int,
+        fallback: Policy,
+        base_policy: Policy | None,
+        replan: ReplanRule | None,
+        config_hash: str,
+        keep_transcripts: bool = True,
+    ) -> None:
+        self.variant: Variant = variant
+        self._client = client
+        self._llm = llm
+        self._search = search
+        self._library = library
+        self._objective = objective
+        self._model = planning_model
+        self._forecaster = forecaster
+        self._forecast_model = forecast_model
+        self._world = world
+        self._horizon = horizon_days
+        self._fallback = fallback
+        self._base_policy = base_policy
+        self._replan = replan
+        self._config_hash = config_hash
+        self._keep_transcripts = keep_transcripts
+        self._history: list[Observation] = []
+        self._past: list[HistoryDecision] = []
+        self.records: list[DecisionRecord] = []
+
+    # ------------------------------------------------------------------ Policy
+
+    def observe_day(self, obs: Observation) -> None:
+        self._history.append(obs)
+
+    def on_gate_verdict(self, day: int, accepted: bool, reason: str | None) -> None:
+        """The world gate's verdict on this policy's decision (``GateObserver``).
+
+        Recorded in the decision record and reported by ``get_history``. Gate reasons name
+        only planner-observable quantities, so this is the feedback a real operator gets.
+        """
+        if not self._past or self._past[-1].day != day:
+            raise ValueError(f"no decision made on day {day}")
+        update = {"gate_accepted": accepted, "gate_reason": reason}
+        self._past[-1] = self._past[-1].model_copy(update=update)
+        self.records[-1] = self.records[-1].model_copy(update=update)
+
+    def decide(self, obs: Observation) -> Sequence[Action]:
+        registry = self._registry(obs)
+        run = _Run(registry, [])
+        try:
+            plan = self._decide_d(run) if self.variant == "D" else self._decide_b(run)
+            actions: Sequence[Action] = plan.actions()
+            source: Literal["llm", "fallback"] = "llm"
+            plan_id: str | None = plan.plan_id
+            reason: str | None = None
+        except _FallbackError as exc:
+            actions = list(self._fallback.decide(obs))
+            source, plan_id, reason = "fallback", None, str(exc)
+        self._past.append(
+            HistoryDecision(
+                day=obs.day, plan_id=plan_id, source=source, gate_accepted=None, gate_reason=None
+            )
+        )
+        self.records.append(
+            DecisionRecord(
+                day=obs.day,
+                variant=self.variant,
+                model=self._llm.model,
+                prompt_version=self._llm.prompt_version,
+                source=source,
+                plan_id=plan_id,
+                actions=[a.model_dump() for a in actions],
+                rationale=run.rationale if source == "llm" else None,
+                evidence=run.evidence if source == "llm" else [],
+                retries=run.retries,
+                fallback_reason=reason,
+                llm_calls=run.llm_calls,
+                tool_calls=registry.calls,
+                rollouts_used=registry.budget.used,
+                rollout_budget=registry.ctx.rollout_budget,
+                transcript=(
+                    [TranscriptMessage(role=m.role, content=m.content) for m in run.messages]
+                    if self._keep_transcripts
+                    else None
+                ),
+            )
+        )
+        return actions
+
+    # ------------------------------------------------------------------ setup
+
+    def _registry(self, obs: Observation) -> ToolRegistry:
+        horizon = min(self._horizon, self._world.episode_days - obs.day)
+        forecast = self._forecaster.forecast(obs, horizon, self._search.forecast_samples)
+        simulates = self.variant == "D"
+        ctx = DecisionContext(
+            obs=obs,
+            history=tuple(o for o in self._history if o.day < obs.day),
+            past_decisions=tuple(self._past),
+            planning_model=self._model,
+            forecast_model=self._forecast_model,
+            forecast=forecast,
+            objective=self._objective,
+            world=self._world,
+            library=self._library,
+            rollout_budget=self._search.rollout_budget if simulates else 0,
+            n_samples_max=self._search.forecast_samples if simulates else 0,
+            base_policy=self._base_policy,
+            replan=self._replan,
+            config_hash=self._config_hash,
+            score_decimals=self._llm.compare_score_decimals,
+            ml_decimals=self._llm.compare_ml_decimals,
+        )
+        return ToolRegistry(
+            ctx,
+            VARIANT_TOOLS[self.variant],
+            self._llm.max_tool_calls_per_decision,
+            require_simulated_commit=simulates,
+        )
+
+    def _context(self, run: _Run) -> list[str]:
+        calls: list[tuple[str, dict[str, object]]] = [
+            ("observe_world", {}),
+            ("get_forecast", {}),
+            ("list_actions", {}),
+            ("get_history", {"days": self._llm.history_days}),
+        ]
+        return [section(name, self._tool(run, name, args)) for name, args in calls]
+
+    def _tool(self, run: _Run, name: str, args: dict[str, object]) -> BaseModel:
+        out = run.registry.call(name, args)
+        if isinstance(out, ToolError):  # validated inputs make this a limit or a bug
+            raise _FallbackError(f"tool {name} failed: {out.code}: {out.message}")
+        return out
+
+    # ------------------------------------------------------------------ variants
+
+    def _decide_b(self, run: _Run) -> Plan:
+        run.messages = [
+            ChatMessage("system", SYSTEM_B),
+            ChatMessage("user", context_message(self._context(run), ASK_B, BCommit)),
+        ]
+
+        def accept(out: BCommit) -> Plan:
+            try:
+                plan = plan_from_spec(out.plan, self._library)
+            except ValueError as exc:
+                raise InvalidOutputError(str(exc)) from exc
+            self._commit(run, plan.plan_id, out.rationale)
+            run.rationale = out.rationale
+            return plan
+
+        return self._ask(run, BCommit, accept)
+
+    def _decide_d(self, run: _Run) -> Plan:
+        llm = self._llm
+        ask = ASK_PROPOSE.format(lo=llm.plans_per_proposal_min, hi=llm.plans_per_proposal_max)
+        run.messages = [
+            ChatMessage("system", SYSTEM_D),
+            ChatMessage("user", context_message(self._context(run), ask, ProposePlans)),
+        ]
+
+        def accept_proposal(out: ProposePlans) -> list[tuple[Plan, int]]:
+            n = len(out.plans)
+            if not llm.plans_per_proposal_min <= n <= llm.plans_per_proposal_max:
+                lo, hi = llm.plans_per_proposal_min, llm.plans_per_proposal_max
+                raise InvalidOutputError(f"propose {lo} to {hi} plans, got {n}")
+            return self._requests(run, out.plans, add_baseline=True)
+
+        self._simulate(run, self._ask(run, ProposePlans, accept_proposal))
+
+        if llm.revision_rounds == 0:
+            return self._final(run)
+        remaining = run.registry.budget.remaining or 0
+        run.messages.append(
+            ChatMessage(
+                "user",
+                self._results_message(
+                    run, ASK_CHOOSE.format(hi=llm.revision_plans_max, remaining=remaining), DChoice
+                ),
+            )
+        )
+
+        def accept_choice(out: DChoice) -> Plan | list[tuple[Plan, int]]:
+            if out.action == "commit":
+                assert out.plan_id is not None  # enforced by the schema
+                plan = self._commit(run, out.plan_id, out.rationale)
+                run.rationale, run.evidence = out.rationale, out.evidence
+                return plan
+            plans = out.plans or []
+            if len(plans) > llm.revision_plans_max:
+                raise InvalidOutputError(f"revise with at most {llm.revision_plans_max} plans")
+            return self._requests(run, plans, add_baseline=False)
+
+        choice = self._ask(run, DChoice, accept_choice)
+        if isinstance(choice, Plan):
+            return choice
+        self._simulate(run, choice)
+        # Head-to-head of the revised plans only, so they are ranked on all their shared
+        # samples (the first table stays in the transcript; any simulated plan may be committed).
+        revised = [p.plan_id for p, _ in choice]
+        run.messages.append(
+            ChatMessage("user", self._results_message(run, ASK_FINAL, DFinalCommit, revised))
+        )
+        return self._final(run, appended=True)
+
+    def _final(self, run: _Run, appended: bool = False) -> Plan:
+        if not appended:
+            run.messages.append(
+                ChatMessage("user", self._results_message(run, ASK_FINAL, DFinalCommit))
+            )
+
+        def accept(out: DFinalCommit) -> Plan:
+            plan = self._commit(run, out.plan_id, out.rationale)
+            run.rationale, run.evidence = out.rationale, out.evidence
+            return plan
+
+        return self._ask(run, DFinalCommit, accept)
+
+    # ------------------------------------------------------------------ steps
+
+    def _requests(
+        self, run: _Run, specs: Sequence[PlanRequest], add_baseline: bool
+    ) -> list[tuple[Plan, int]]:
+        """Validate requested plans and sample counts; raise InvalidOutputError if unusable."""
+        reg = run.registry
+        n_max = reg.ctx.n_samples_max
+        out: dict[str, tuple[Plan, int]] = {}
+        for i, spec in enumerate(specs):
+            try:
+                plan = plan_from_spec(spec, self._library)
+            except ValueError as exc:
+                raise InvalidOutputError(f"plan {i}: {exc}") from exc
+            if plan.plan_id in out:
+                raise InvalidOutputError(f"plan {i} duplicates {plan.plan_id}")
+            if (why := reg.plan_error(plan)) is not None:
+                raise InvalidOutputError(f"plan {i} ({plan.plan_id}) is infeasible: {why}")
+            if spec.n_samples > n_max:
+                raise InvalidOutputError(f"plan {i}: n_samples must be <= {n_max}")
+            out[plan.plan_id] = (plan, spec.n_samples)
+        if add_baseline and reg.baseline.plan_id not in out:
+            n_min = max(1, min((n for _, n in out.values()), default=1))
+            out[reg.baseline.plan_id] = (reg.baseline, n_min)
+        needed = sum(max(0, n - reg.simulated(p.plan_id)) for p, n in out.values())
+        remaining = reg.budget.remaining or 0
+        if needed > remaining:
+            raise InvalidOutputError(
+                f"these plans need {needed} rollouts but only {remaining} remain"
+            )
+        return list(out.values())
+
+    def _simulate(self, run: _Run, requests: list[tuple[Plan, int]]) -> None:
+        for plan, n in requests:
+            spec = {
+                "restriction": plan.restriction,
+                "repair": plan.repair,
+                "import_option": _import_index(plan, self._library),
+            }
+            self._tool(run, "simulate_plan", {"plan": spec, "n_samples": n})
+
+    def _results_message(
+        self, run: _Run, ask: str, output: type[BaseModel], ids: list[str] | None = None
+    ) -> str:
+        ids = run.registry.simulated_ids() if ids is None else ids
+        compare = self._tool(run, "compare_plans", {"plan_ids": ids})
+        return context_message([section("compare_plans", compare)], ask, output)
+
+    def _commit(self, run: _Run, plan_id: str, rationale: str) -> Plan:
+        out = run.registry.call("propose_commit", {"plan_id": plan_id, "rationale": rationale})
+        if isinstance(out, ToolError):
+            raise InvalidOutputError(out.message)
+        assert isinstance(out, CommitResult)
+        if not out.accepted:
+            raise InvalidOutputError(f"commit of {plan_id} rejected: {out.reason}")
+        assert run.registry.committed is not None
+        return run.registry.committed
+
+    def _ask(self, run: _Run, output: type[M], accept: Callable[[M], T]) -> T:
+        """Ask for ``output``; on an invalid reply, retry with the error, then fall back."""
+        llm = self._llm
+        while True:
+            if len(run.llm_calls) >= llm.max_llm_calls_per_decision:
+                raise _FallbackError("LLM call limit reached")
+            request = LLMRequest(
+                tuple(run.messages), output.__name__, llm.model, llm.temperature, llm.max_tokens
+            )
+            error: str | None = None
+            result: T | None = None
+            text = ""
+            try:
+                response = self._client.complete(request)
+            except LLMClientError as exc:
+                response, error = None, f"backend error: {exc}"
+            if response is not None:
+                text = response.text
+                run.messages.append(ChatMessage("assistant", text))
+                try:
+                    parsed = output.model_validate_json(_strip_fence(text))
+                    result = accept(parsed)
+                except ValidationError as exc:
+                    error = _validation_message(exc)
+                except InvalidOutputError as exc:
+                    error = str(exc)
+            run.llm_calls.append(
+                LLMCallRecord(
+                    stage=output.__name__,
+                    schema_name=output.__name__,
+                    prompt_hash=request.prompt_hash(),
+                    response_hash=_text_hash(text),
+                    prompt_tokens=response.prompt_tokens if response else 0,
+                    completion_tokens=response.completion_tokens if response else 0,
+                    tokens_estimated=response.tokens_estimated if response else True,
+                    cached=response.cached if response else False,
+                    valid=error is None,
+                    error=error,
+                )
+            )
+            if error is None:
+                return result  # type: ignore[return-value]  # set whenever error is None
+            if run.retries >= llm.max_retries:
+                raise _FallbackError(f"invalid output after {run.retries} retries: {error}")
+            run.retries += 1
+            run.messages.append(ChatMessage("user", RETRY.format(error=error)))
+
+
+def _validation_message(exc: ValidationError) -> str:
+    e = exc.errors()[0]
+    loc = ".".join(str(x) for x in e["loc"])
+    return f"schema violation at {loc or 'top level'}: {e['msg']}"
+
+
+def _text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _import_index(plan: Plan, library: PlanLibraryConfig) -> int | None:
+    if plan.import_volume_ml is None:
+        return None
+    return next(
+        i
+        for i, o in enumerate(library.imports)
+        if o.volume_ml == plan.import_volume_ml and o.days == plan.import_days
+    )
+
+
+def _strip_fence(text: str) -> str:
+    text = text.strip()
+    m = _FENCE.match(text)
+    return m.group(1) if m else text
+
+
+def make_llm_planner(
+    variant: Variant,
+    client: LLMClient,
+    agent: AgentConfig,
+    world: WorldConfig,
+    objective: Objective,
+    planning_model: PlanningModel,
+    forecaster: Forecaster,
+    forecast_model: ForecastModel,
+    config_hash: str,
+    keep_transcripts: bool = True,
+) -> LLMPlannerPolicy:
+    """Variant B or D as approved for Phase 3a: rollouts hand over to base policy A+ (the
+    same shared rollout as Variant C), the rollout budget and samples are C's, and the
+    fallback is A+."""
+    return LLMPlannerPolicy(
+        variant=variant,
+        client=client,
+        llm=agent.llm,
+        search=agent.search,
+        library=agent.plan_library,
+        objective=objective,
+        planning_model=planning_model,
+        forecaster=forecaster,
+        forecast_model=forecast_model,
+        world=world,
+        horizon_days=world.planning_horizon_days,
+        fallback=make_a_plus(agent.static_rule, world),
+        base_policy=make_a_plus(agent.static_rule, world),
+        replan=world,
+        config_hash=config_hash,
+        keep_transcripts=keep_transcripts,
+    )

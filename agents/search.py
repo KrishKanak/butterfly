@@ -19,7 +19,7 @@ from typing import Literal
 from counterfactual.branches import BranchManager, Plan, RolloutBudget
 from counterfactual.evaluate import Objective, PlanEvaluation, summarize
 from counterfactual.snapshots import take_snapshot
-from simulation.actions import Action
+from simulation.actions import Action, StartRepair
 from simulation.config import PlanLibraryConfig, SearchConfig
 from simulation.forecast import Forecaster
 from simulation.mismatch import PlanningModel
@@ -226,13 +226,22 @@ def fixed_plan_library(cfg: PlanLibraryConfig, repair_ids: Sequence[str]) -> lis
 
 class FixedPlanPolicy:
     """Re-issues the same plan at every decision point (an open-loop reference policy).
-    Actions the world rejects (a repair already done, an import over the cap) are no-ops."""
+
+    The repair is requested only while the observation shows it ``available`` (so a started,
+    done or still-locked repair does not make the gate reject the whole decision). Other
+    infeasible parts (an import over the cap) make the gate reject that decision.
+    """
 
     def __init__(self, plan: Plan) -> None:
         self.plan = plan
 
     def decide(self, obs: Observation) -> Sequence[Action]:
-        return self.plan.actions()
+        actions = self.plan.actions()
+        if self.plan.repair is not None and not any(
+            r.id == self.plan.repair and r.status == "available" for r in obs.repairs
+        ):
+            actions = [a for a in actions if not isinstance(a, StartRepair)]
+        return actions
 
 
 class NoChangePolicy:
