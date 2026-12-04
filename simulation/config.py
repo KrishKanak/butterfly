@@ -350,12 +350,15 @@ class ObjectiveWeights(StrictModel):
 
 class ObjectiveConfig(StrictModel):
     reserve_frac: float = Field(gt=0, lt=1)
+    essential_scale_frac: float = Field(gt=0, le=1)
+    restriction_curtailment_weight: float = Field(ge=0, le=1)
     weights: ObjectiveWeights
 
 
 class GateConfig(StrictModel):
     no_change_failure_frac_min: float = Field(ge=0, le=1)
     cstar_essential_reduction_min: float = Field(ge=0, le=1)
+    fixed_policy_margin_min: float = Field(ge=0)
     min_distinct_best_plans: int = Field(ge=1)
 
 

@@ -99,6 +99,7 @@ class EpisodeResult:
     records: tuple[StepRecord, ...]
     decisions: tuple[DecisionLog, ...]
     final_state: SimState
+    observations: tuple[Observation, ...] = ()  # what the planner saw each day, before acting
 
 
 def replan_reason(
@@ -136,9 +137,11 @@ def run_episode(ep: Episode, policy: Policy) -> EpisodeResult:
     low_armed = True
     records: list[StepRecord] = []
     decisions: list[DecisionLog] = []
+    observations: list[Observation] = []
     exo = ep.exogenous
     for day in range(ep.world_cfg.episode_days):
         obs = observe(state, ep.params.capacity_ml, prev_rec, ep.noise)
+        observations.append(obs)
         reason = replan_reason(obs, last_replan, low_armed, ep.world_cfg)
         low_armed = low_storage_armed_next(low_armed, obs.storage_frac, ep.world_cfg)
         if reason is not None:
@@ -154,4 +157,4 @@ def run_episode(ep: Episode, policy: Policy) -> EpisodeResult:
             state, ep.params, exo.inflow_ml[day], exo.demand_mult[day], exo.failure
         )
         records.append(prev_rec)
-    return EpisodeResult(tuple(records), tuple(decisions), state)
+    return EpisodeResult(tuple(records), tuple(decisions), state, tuple(observations))

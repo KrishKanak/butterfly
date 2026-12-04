@@ -188,6 +188,7 @@ class StepRecord:
     served_discretionary_ml: tuple[float, ...]
     unmet_essential_ml: float
     unmet_discretionary_ml: float
+    curtailed_discretionary_ml: float  # discretionary demand removed by restrictions
     leakage_frac: float
     q_max_ml_per_day: float
     restriction: int

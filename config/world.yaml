@@ -71,7 +71,8 @@ observation_noise:               # multiplicative lognormal measurement noise (m
 forecast:
   inflow_prior_mean_ml_per_day: 57.5  # ML/day; mean of the four family inflow means (35, 65, 80, 50)
   inflow_prior_weight_days: 3         # days; shrinkage weight of the prior vs observed inflows
-  demand_anomaly_decay: 0.9           # per day; persistence of an observed demand anomaly
+  demand_anomaly_decay: 0.95          # per day; tuned on dev seeds (scripts/tune_demand_decay.py:
+                                      # min 7-day-ahead MAE of the demand index, grid 0.70-0.99)
   hazards:
     # Daily onset probabilities are set so P(at least one event in 90 days) = 0.5, the share of
     # families that contain that event (failure: pipe_failure, combined; surge: demand_surge,

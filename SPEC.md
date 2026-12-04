@@ -19,10 +19,13 @@ The primary analysis (§9.1: D vs C, moderate mismatch, all families, held-out t
 | **Terminal reserve term** in the objective: penalty on `max(0, 0.25·C − S_end)`, scaled by `0.25·C`, weight 0.10; other weights × 0.9 | Stops plans and policies draining the reservoir at the end of the episode; the same objective scores plans and episodes | §9.2 |
 | **Normalization:** each term divided by a fixed physical scale; the total is then divided by Variant A's dev-seed mean total per family | Per-term division by A's means (with floors) distorted trade-offs whenever A had little of a term | §9.2 |
 | **Public forecast hazard model:** forecasts may sample a pipe failure and a demand surge from one hazard model shared by all families | Lets planning value pre-emptive action without the family label leaking that an event is certain | §6.6 |
-| **Persistent demand anomaly** in forecasts (decay 0.9/day, forecast-only tunable) | An observed surge was forgotten within days at the world's φ = 0.7 | §6.6 |
+| **Persistent demand anomaly** in forecasts (forecast-only tunable; decay **0.95/day**, chosen by minimizing the 7-day-ahead MAE of the demand index on dev seeds under Variant A, grid 0.70–0.99) | An observed surge was forgotten within days at the world's φ = 0.7 | §6.6 |
+| **Restriction curtailment** counts in the discretionary term: each ML of discretionary demand removed by restrictions counts as 0.5 ML of discretionary shortfall (`restriction_curtailment_weight`); unplanned shortfall stays at 1.0 | Restrictions were nearly free (only the satisfaction term, weight 0.045, saw them), so search chose the maximum restriction almost everywhere | §9.2 |
+| **Essential scale** shrunk to 10% of 90-day essential demand | With the full 90-day scale, $1M of spending scored the same as ~190 ML of essential shortfall, so search traded essential water for money | §9.2 |
 | **Observation noise** on metered deliveries (σ 0.07) and observed inflow (σ 0.03), separate OBSERVATION seed stream | Exact observations reveal true leakage on day one, defeating model mismatch | §6.3 |
 | **Import delivery modes:** reservoir (default) or direct-to-district with a daily cap; per-family override | Network-capacity failures make reservoir imports undeliverable | §6.2 |
 | **Continuous gate target:** C* must cut mean essential shortfall by ≥ 70% vs no-change (binary rate still reported) | A binary "no shortfall" test failed even when C* removed ~95% of an unavoidable shortfall | §13 |
+| **Distinct plans measured over all decisions**, plus a **best-fixed-policy check**: the best single plan re-issued at every decision (chosen per family on dev seeds) must score ≥ 15% worse than C* | The forecaster is family-blind, so day-0 choices legitimately coincide; the fixed-policy check tests that adapting decisions matters | §13 |
 | Scenario retune `retune_v1` (drought/surge storage and inflow lowered; failure `q_max_factor` 0.40–0.55; district imports for pipe_failure and combined) | No-change must fail in most seeds for decisions to matter | `config/scenarios.yaml` |
 
 ### v0.2 (from v0.1)
@@ -272,14 +275,14 @@ Raw score = Σ weight × term ÷ scale, with fixed physical scales derived from 
 
 | Term | Scale | Weight (v0.3) | v0.2 weight |
 |---|---|---|---|
-| Unmet essential demand (ML) | 90-day nominal essential demand | 0.405 | 0.45 |
-| Unmet discretionary demand (ML) | 90-day nominal discretionary demand | 0.135 | 0.15 |
+| Unmet essential demand (ML) | 10% of 90-day nominal essential demand | 0.405 | 0.45 |
+| Discretionary shortfall (ML): unplanned unmet + 0.5 × demand removed by restrictions | 90-day nominal discretionary demand | 0.135 | 0.15 |
 | Total spending ($) | initial budget | 0.18 | 0.20 |
 | Severe shortage days (storage < 10% or any essential shortfall) | episode days | 0.135 | 0.15 |
 | Satisfaction loss (1 − mean σ) | 1 | 0.045 | 0.05 |
 | Terminal reserve deficit `max(0, 0.25·C − S_end)` (ML) | 0.25·C | 0.10 | — |
 
-v0.3 weights are the v0.2 weights × 0.9 plus 0.10 for the terminal reserve term. Hard constraints (negative budget, capacity violation) are infeasible and never traded off. Weights and normalization constants are published with results, with raw term values reported alongside normalized scores.
+v0.3 weights are the v0.2 weights × 0.9 plus 0.10 for the terminal reserve term. Implied exchange rates (spend weight and budget scale as the numeraire): essential shortfall ≈ $52,500/ML; unplanned discretionary shortfall ≈ $1,680/ML; restriction-curtailed discretionary demand ≈ $840/ML; one severe-shortage day ≈ $83,300 (on top of the water terms). Hard constraints (negative budget, capacity violation) are infeasible and never traded off. Weights and normalization constants are published with results, with raw term values reported alongside normalized scores.
 
 ### 9.3 Variants
 
@@ -381,7 +384,7 @@ One phase per Claude Code session (or several sessions). Do not start the next p
 | 6 | 6.5–7 | Report, README, architecture diagram, demo video, post | Every claim traces to a result file; limitations documented |
 
 **Go/no-go gates**
-- **End of Phase 2 — decision relevance (v0.3 targets, development seeds only, per family):** the no-change policy has essential shortfall or ≥ 1 severe day in ≥ 60% of seeds; C* reduces mean essential shortfall by ≥ 70% vs no-change (the binary no-shortfall rate is also reported); the median best–worst plan spread within a decision is reported; C* selects different best plans across seeds and across families; C beats A on average (reported). Gate output reports day-90 storage per variant, raw terms, normalized scores and C* decision time. If the gate fails, propose a retune and apply it only with approval.
+- **End of Phase 2 — decision relevance (v0.3 targets, development seeds only, per family):** the no-change policy has essential shortfall or ≥ 1 severe day in ≥ 60% of seeds; C* reduces mean essential shortfall by ≥ 70% vs no-change (the binary no-shortfall rate is also reported); the median best–worst plan spread within a decision is reported; C* selects different best plans across seeds and across families, counted over all decisions; the best fixed policy (one plan re-issued at every decision, chosen per family) scores ≥ 15% worse than C*; C beats A on average (reported). Gate output reports day-90 storage per variant, raw terms, normalized scores and C* decision time. If the gate fails, propose a retune and apply it only with approval.
 - **End of Phase 3 — runtime:** measured calls/episode and seconds/call must make the Phase 4 grid feasible; otherwise reduce seeds and record the change before running.
 
 **v2 extensions (after v1 is published)**

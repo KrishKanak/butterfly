@@ -117,6 +117,8 @@ def step(
     restriction_factor = 1.0 - params.restriction_elasticity * state.restriction / 3.0
     ess = tuple(e * demand_mult for e in params.essential_ml)
     disc = tuple(g * restriction_factor * demand_mult for g in params.discretionary_ml)
+    # discretionary demand removed by restrictions (not a shortfall, but scored as a cost)
+    curtailed = (1.0 - restriction_factor) * demand_mult * math.fsum(params.discretionary_ml)
     total_demand = math.fsum(ess) + math.fsum(disc)
 
     # 3. imports
@@ -214,6 +216,7 @@ def step(
         served_discretionary_ml=tuple(served_d),
         unmet_essential_ml=unmet_e,
         unmet_discretionary_ml=unmet_d,
+        curtailed_discretionary_ml=curtailed,
         leakage_frac=lam,
         q_max_ml_per_day=q_max,
         restriction=state.restriction,

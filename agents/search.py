@@ -199,6 +199,35 @@ class SearchPolicy:
         return chosen.actions()
 
 
+def fixed_plan_library(cfg: PlanLibraryConfig, repair_ids: Sequence[str]) -> list[Plan]:
+    """Every plan a fixed policy can hold: restriction x (no repair | each repair, including the
+    emergency repair, which is rejected until a failure unlocks it) x import option."""
+    repairs: list[str | None] = [None, *repair_ids] if cfg.include_repairs else [None]
+    imports: list[tuple[float, int] | None] = [None, *((i.volume_ml, i.days) for i in cfg.imports)]
+    return [
+        Plan(
+            restriction=level,
+            repair=rep,
+            import_volume_ml=imp[0] if imp else None,
+            import_days=imp[1] if imp else None,
+        )
+        for level in cfg.restriction_levels
+        for rep in repairs
+        for imp in imports
+    ]
+
+
+class FixedPlanPolicy:
+    """Re-issues the same plan at every decision point (an open-loop reference policy).
+    Actions the world rejects (a repair already done, an import over the cap) are no-ops."""
+
+    def __init__(self, plan: Plan) -> None:
+        self.plan = plan
+
+    def decide(self, obs: Observation) -> Sequence[Action]:
+        return self.plan.actions()
+
+
 class NoChangePolicy:
     """Takes no action at any decision point (the no-change baseline as a whole policy)."""
 

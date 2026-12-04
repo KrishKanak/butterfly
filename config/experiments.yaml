@@ -9,12 +9,15 @@ gate_mismatch_level: moderate
 
 # SPEC.md §9.2 objective (lower is better), v0.3. Each term is divided by a fixed physical
 # scale derived from config (see counterfactual/evaluate.py:physical_scales):
-#   unmet essential / discretionary: nominal 90-day demand (ML); spend: initial budget ($);
+#   unmet essential: essential_scale_frac x nominal 90-day essential demand (ML);
+#   unmet discretionary: nominal 90-day discretionary demand (ML); spend: initial budget ($);
 #   severe days: episode days; satisfaction loss: 1; terminal reserve deficit: reserve_frac * C.
 # Reported scores divide that total by Variant A's dev-seed mean total for the family.
 # Weights: SPEC.md v0.2 weights x 0.9, plus 0.10 for the terminal reserve term.
 objective:
   reserve_frac: 0.25                  # fraction of capacity; penalty on max(0, reserve - S_end)
+  essential_scale_frac: 0.10          # fraction of 90-day essential demand used as its scale
+  restriction_curtailment_weight: 0.5 # ML of discretionary shortfall per ML removed by restrictions
   weights:
     unmet_essential: 0.405
     unmet_discretionary: 0.135
@@ -27,4 +30,5 @@ objective:
 gate:
   no_change_failure_frac_min: 0.60    # no-change: essential shortfall or >=1 severe day
   cstar_essential_reduction_min: 0.70 # C*: 1 - mean essential shortfall / no-change's, per family
+  fixed_policy_margin_min: 0.15       # best fixed plan's mean score must be >= (1 + this) x C*'s
   min_distinct_best_plans: 2          # per family, across seeds (first decision)

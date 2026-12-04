@@ -174,3 +174,15 @@ def test_satisfaction_moves_toward_target(setup: tuple[WorldParams, SimState]) -
     nxt, _ = step(s, params, 40.0, 1.0)
     target = 1.0 - 3 * params.sat_restriction_penalty
     assert nxt.satisfaction == pytest.approx(1.0 + params.sat_rate * (target - 1.0))
+
+
+def test_curtailed_discretionary_recorded(setup: tuple[WorldParams, SimState]) -> None:
+    params, s = setup
+    _, r0 = step(s, params, 40.0, 1.2)
+    assert r0.curtailed_discretionary_ml == 0.0
+    s3 = dataclasses.replace(s, restriction=3)
+    _, r3 = step(s3, params, 40.0, 1.2)
+    full = 1.2 * sum(params.discretionary_ml)
+    assert r3.curtailed_discretionary_ml == pytest.approx(params.restriction_elasticity * full)
+    # curtailed + remaining discretionary demand = unrestricted discretionary demand
+    assert r3.curtailed_discretionary_ml + sum(r3.demand_discretionary_ml) == pytest.approx(full)

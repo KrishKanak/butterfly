@@ -8,9 +8,11 @@ import typing
 import pytest
 
 from agents.search import (
+    FixedPlanPolicy,
     NoChangePolicy,
     SearchPolicy,
     exhaustive,
+    fixed_plan_library,
     halving_cost,
     plan_library,
     successive_halving,
@@ -151,3 +153,21 @@ def test_search_policy_cannot_receive_world_or_seed(ep: Episode) -> None:
 
 def test_no_change_policy_does_nothing(obs: Observation) -> None:
     assert NoChangePolicy().decide(obs) == ()
+
+
+def test_fixed_plan_library_and_policy(agent_cfg: AgentConfig, obs: Observation) -> None:
+    lib = agent_cfg.plan_library
+    plans = fixed_plan_library(lib, ["pressure_mgmt", "emergency_main"])
+    n = len(lib.restriction_levels) * 3 * (1 + len(lib.imports))
+    assert len(plans) == n and len({p.plan_id for p in plans}) == n
+    p = Plan(restriction=2, repair="pressure_mgmt")
+    pol = FixedPlanPolicy(p)
+    assert pol.decide(obs) == p.actions() == pol.decide(dataclasses.replace(obs, day=40))
+
+
+def test_fixed_policy_runs_with_rejections(ep: Episode) -> None:
+    """Re-issuing a repair each decision is rejected harmlessly after the first time."""
+    res = run_episode(ep, FixedPlanPolicy(Plan(restriction=1, repair="south_ring")))
+    outcomes = [o for d in res.decisions for o in d.outcomes]
+    assert outcomes.count("applied") >= len(res.decisions) + 1  # restriction each time + repair
+    assert any(o != "applied" for o in outcomes)
