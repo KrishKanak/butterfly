@@ -1,0 +1,8 @@
+# BUTTERFLY agent configuration. Phase 1 contains only the Variant A rule controller.
+
+rule_controller:
+  level1_below_storage_frac: 0.60   # fraction of capacity; below -> restriction level >= 1
+  level2_below_storage_frac: 0.40   # fraction of capacity; below -> restriction level >= 2
+  level3_below_storage_frac: 0.25   # fraction of capacity; below -> restriction level 3
+  relax_hysteresis_frac: 0.05       # fraction of capacity required above a threshold before relaxing
+  repair_reserve_frac: 0.20         # fraction of initial budget kept in reserve after a repair

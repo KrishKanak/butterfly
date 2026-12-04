@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "butterfly"
+version = "0.1.0"
+description = "Counterfactual intelligence engine: an LLM planner for a simulated city water system"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "pydantic>=2.6",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "hypothesis>=6.100",
+    "pyright>=1.1.380",
+    "ruff>=0.6",
+    "types-PyYAML>=6.0",  # type stubs only, needed for pyright strict on yaml.safe_load
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["simulation", "agents"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "NPY", "RUF"]
+
+[tool.pyright]
+include = ["simulation", "agents", "benchmarks", "scripts", "tests"]
+exclude = [".venv"]
+pythonVersion = "3.11"
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+
+[[tool.pyright.executionEnvironments]]
+root = "tests"
+extraPaths = ["."]
+reportPrivateUsage = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -m 'not bench'"
+markers = [
+    "bench: opt-in performance check (run with -m bench)",
+]

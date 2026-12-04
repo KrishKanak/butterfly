@@ -1,0 +1,272 @@
+"""Typed, validated configuration for the simulator (SPEC.md §5, §6).
+
+Every tunable number lives in ``config/*.yaml``; these models reject unknown keys and
+physically impossible values at load time so the engine never has to re-check them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any, Literal, Self
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
+LITRES_PER_ML = 1_000_000.0
+EMERGENCY_REPAIR_ID = "emergency_main"
+
+
+class StrictModel(BaseModel):
+    """Base for config models: immutable, no unknown keys, finite floats."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+
+# --------------------------------------------------------------------------- world
+
+
+class ReservoirConfig(StrictModel):
+    capacity_ml: float = Field(gt=0)
+
+
+class NetworkConfig(StrictModel):
+    q_max_ml_per_day: float = Field(gt=0)
+    leakage_frac: float = Field(ge=0, lt=1)
+    leakage_min_frac: float = Field(ge=0, lt=1)
+    leakage_max_frac: float = Field(ge=0, lt=1)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        if not self.leakage_min_frac <= self.leakage_frac <= self.leakage_max_frac:
+            raise ValueError("require leakage_min_frac <= leakage_frac <= leakage_max_frac")
+        return self
+
+
+class AR1Config(StrictModel):
+    ar1_phi: float = Field(ge=0, lt=1)
+    sigma: float = Field(ge=0)
+
+
+class DemandConfig(StrictModel):
+    restriction_elasticity: float = Field(ge=0, le=1)
+    noise: AR1Config
+
+
+class DistrictConfig(StrictModel):
+    id: str = Field(min_length=1)
+    population: int = Field(gt=0)
+    essential_lpcd: float = Field(ge=0)
+    discretionary_lpcd: float = Field(ge=0)
+    priority: float = Field(gt=0)
+
+    @property
+    def essential_ml_per_day(self) -> float:
+        return self.population * self.essential_lpcd / LITRES_PER_ML
+
+    @property
+    def discretionary_ml_per_day(self) -> float:
+        return self.population * self.discretionary_lpcd / LITRES_PER_ML
+
+
+class RepairConfig(StrictModel):
+    id: str = Field(min_length=1)
+    leakage_reduction: float = Field(gt=0, lt=1)
+    cost_usd: float = Field(ge=0)
+    duration_days: int = Field(ge=1)
+
+
+class ImportConfig(StrictModel):
+    cost_usd_per_ml: float = Field(ge=0)
+    order_fee_usd: float = Field(ge=0)
+    lead_time_days: int = Field(ge=0)
+    max_ml_per_day: float = Field(gt=0)
+    max_days: int = Field(ge=1)
+    delivery_point: Literal["reservoir", "district"]
+    district_max_ml_per_day: float = Field(gt=0)
+
+    @property
+    def effective_max_ml_per_day(self) -> float:
+        """Combined arrival cap that applies in the configured delivery mode."""
+        if self.delivery_point == "district":
+            return min(self.max_ml_per_day, self.district_max_ml_per_day)
+        return self.max_ml_per_day
+
+
+class BudgetConfig(StrictModel):
+    initial_usd: float = Field(ge=0)
+
+
+class SatisfactionConfig(StrictModel):
+    initial: float = Field(ge=0, le=1)
+    rate_per_day: float = Field(gt=0, le=1)
+    restriction_penalty_per_level: float = Field(ge=0)
+    unmet_essential_weight: float = Field(ge=0)
+    unmet_discretionary_weight: float = Field(ge=0)
+
+
+class ObservationNoiseConfig(StrictModel):
+    delivery_sigma: float = Field(ge=0, le=1)
+    inflow_sigma: float = Field(ge=0, le=1)
+
+
+class WorldConfig(StrictModel):
+    episode_days: int = Field(ge=1)
+    planning_horizon_days: int = Field(ge=1)
+    replan_every_days: int = Field(ge=1)
+    replan_storage_frac: float = Field(gt=0, lt=1)
+    severe_shortage_storage_frac: float = Field(gt=0, lt=1)
+    reservoir: ReservoirConfig
+    network: NetworkConfig
+    demand: DemandConfig
+    inflow_process: AR1Config
+    districts: tuple[DistrictConfig, ...] = Field(min_length=1)
+    repairs: tuple[RepairConfig, ...]
+    repairs_max_concurrent: int = Field(ge=1)
+    imports: ImportConfig
+    budget: BudgetConfig
+    satisfaction: SatisfactionConfig
+    observation_noise: ObservationNoiseConfig
+
+    @model_validator(mode="after")
+    def _unique_ids(self) -> Self:
+        district_ids = [d.id for d in self.districts]
+        if len(set(district_ids)) != len(district_ids):
+            raise ValueError("district ids must be unique")
+        repair_ids = [r.id for r in self.repairs]
+        if len(set(repair_ids)) != len(repair_ids):
+            raise ValueError("repair ids must be unique")
+        if EMERGENCY_REPAIR_ID in repair_ids:
+            raise ValueError(f"repair id {EMERGENCY_REPAIR_ID!r} is reserved")
+        return self
+
+
+# --------------------------------------------------------------------------- scenarios
+
+
+class FloatRange(StrictModel):
+    low: float
+    high: float
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_pair(cls, value: Any) -> Any:
+        if isinstance(value, list | tuple):
+            pair: list[Any] | tuple[Any, ...] = value  # pyright: ignore[reportUnknownVariableType]
+            if len(pair) != 2:
+                raise ValueError("range must be [low, high]")
+            return {"low": pair[0], "high": pair[1]}
+        return value
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        if self.low > self.high:
+            raise ValueError("range low must be <= high")
+        return self
+
+
+class IntRange(FloatRange):
+    low: int  # pyright: ignore[reportIncompatibleVariableOverride]
+    high: int  # pyright: ignore[reportIncompatibleVariableOverride]
+
+
+class DemandSurgeConfig(StrictModel):
+    start_day: IntRange
+    duration_days: IntRange
+    multiplier: FloatRange
+
+    @model_validator(mode="after")
+    def _valid(self) -> Self:
+        if self.start_day.low < 0 or self.duration_days.low < 1 or self.multiplier.low <= 0:
+            raise ValueError("surge needs start_day >= 0, duration >= 1, multiplier > 0")
+        return self
+
+
+class PipeFailureConfig(StrictModel):
+    day: IntRange
+    leakage_increase: FloatRange
+    q_max_factor: FloatRange
+    emergency_repair_cost_usd: float = Field(ge=0)
+    emergency_repair_duration_days: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _valid(self) -> Self:
+        if self.day.low < 0 or self.leakage_increase.low < 0:
+            raise ValueError("failure needs day >= 0 and leakage_increase >= 0")
+        if not (self.q_max_factor.low > 0 and self.q_max_factor.high <= 1):
+            raise ValueError("q_max_factor must lie in (0, 1]")
+        return self
+
+
+class ScenarioFamily(StrictModel):
+    initial_storage_frac: float = Field(ge=0, le=1)
+    inflow_mean_ml_per_day: float = Field(ge=0)
+    demand_surge: DemandSurgeConfig | None = None
+    pipe_failure: PipeFailureConfig | None = None
+
+
+class MismatchLevel(StrictModel):
+    leakage_error_frac: float = Field(ge=0, lt=1)
+    elasticity_error_frac: float = Field(ge=0, lt=1)
+    repair_delay_max_days: int = Field(ge=0)
+    forecast_bias_frac: float = Field(ge=0, lt=1)
+
+
+class ScenariosConfig(StrictModel):
+    families: dict[str, ScenarioFamily] = Field(min_length=1)
+    mismatch_levels: dict[str, MismatchLevel] = Field(min_length=1)
+
+
+# --------------------------------------------------------------------------- agent
+
+
+class RuleControllerConfig(StrictModel):
+    level1_below_storage_frac: float = Field(gt=0, lt=1)
+    level2_below_storage_frac: float = Field(gt=0, lt=1)
+    level3_below_storage_frac: float = Field(gt=0, lt=1)
+    relax_hysteresis_frac: float = Field(ge=0, lt=1)
+    repair_reserve_frac: float = Field(ge=0, le=1)
+
+    @model_validator(mode="after")
+    def _descending(self) -> Self:
+        if not (
+            self.level1_below_storage_frac
+            > self.level2_below_storage_frac
+            > self.level3_below_storage_frac
+        ):
+            raise ValueError("thresholds must satisfy level1 > level2 > level3")
+        return self
+
+
+class AgentConfig(StrictModel):
+    rule_controller: RuleControllerConfig
+
+
+# --------------------------------------------------------------------------- loading
+
+
+def _read_yaml(path: Path) -> Any:
+    with path.open(encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
+def load_world(path: Path | None = None) -> WorldConfig:
+    return WorldConfig.model_validate(_read_yaml(path or CONFIG_DIR / "world.yaml"))
+
+
+def load_scenarios(path: Path | None = None) -> ScenariosConfig:
+    return ScenariosConfig.model_validate(_read_yaml(path or CONFIG_DIR / "scenarios.yaml"))
+
+
+def load_agent(path: Path | None = None) -> AgentConfig:
+    return AgentConfig.model_validate(_read_yaml(path or CONFIG_DIR / "agent.yaml"))
+
+
+def config_hash(*models: BaseModel) -> str:
+    """Stable sha256 over the canonical JSON of the given config models."""
+    payload = json.dumps(
+        [m.model_dump(mode="json") for m in models], sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
