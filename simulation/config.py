@@ -117,6 +117,7 @@ class WorldConfig(StrictModel):
     planning_horizon_days: int = Field(ge=1)
     replan_every_days: int = Field(ge=1)
     replan_storage_frac: float = Field(gt=0, lt=1)
+    replan_storage_rearm_frac: float = Field(gt=0, lt=1)
     severe_shortage_storage_frac: float = Field(gt=0, lt=1)
     reservoir: ReservoirConfig
     network: NetworkConfig
@@ -132,6 +133,8 @@ class WorldConfig(StrictModel):
 
     @model_validator(mode="after")
     def _unique_ids(self) -> Self:
+        if self.replan_storage_rearm_frac <= self.replan_storage_frac:
+            raise ValueError("replan_storage_rearm_frac must exceed replan_storage_frac")
         district_ids = [d.id for d in self.districts]
         if len(set(district_ids)) != len(district_ids):
             raise ValueError("district ids must be unique")

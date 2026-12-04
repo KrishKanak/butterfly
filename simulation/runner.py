@@ -99,32 +99,45 @@ class EpisodeResult:
 
 
 def replan_reason(
-    obs: Observation, prev_obs: Observation | None, last_replan_day: int | None, cfg: WorldConfig
+    obs: Observation, last_replan_day: int | None, low_storage_armed: bool, cfg: WorldConfig
 ) -> str | None:
-    """Why to replan today, or None. Low storage triggers on the downward crossing only."""
+    """Why to replan today, or None.
+
+    The low-storage trigger fires once when storage falls below ``replan_storage_frac``
+    while armed; see ``low_storage_armed_next`` for re-arming.
+    """
     if last_replan_day is None:
         return "start"
     if obs.failure_day is not None and obs.failure_day == obs.day - 1:
         return "pipe_failure"
-    thr = cfg.replan_storage_frac
-    if prev_obs is not None and prev_obs.storage_frac >= thr > obs.storage_frac:
+    if low_storage_armed and obs.storage_frac < cfg.replan_storage_frac:
         return "low_storage"
     if obs.day - last_replan_day >= cfg.replan_every_days:
         return "cadence"
     return None
 
 
+def low_storage_armed_next(armed: bool, storage_frac: float, cfg: WorldConfig) -> bool:
+    """Disarm below the trigger level; re-arm only after recovering above the re-arm level."""
+    if storage_frac < cfg.replan_storage_frac:
+        return False
+    if storage_frac > cfg.replan_storage_rearm_frac:
+        return True
+    return armed
+
+
 def run_episode(ep: Episode, policy: Policy) -> EpisodeResult:
     state = ep.initial_state
     prev_rec: StepRecord | None = None
-    prev_obs: Observation | None = None
     last_replan: int | None = None
+    low_armed = True
     records: list[StepRecord] = []
     decisions: list[DecisionLog] = []
     exo = ep.exogenous
     for day in range(ep.world_cfg.episode_days):
         obs = observe(state, ep.params.capacity_ml, prev_rec, ep.noise)
-        reason = replan_reason(obs, prev_obs, last_replan, ep.world_cfg)
+        reason = replan_reason(obs, last_replan, low_armed, ep.world_cfg)
+        low_armed = low_storage_armed_next(low_armed, obs.storage_frac, ep.world_cfg)
         if reason is not None:
             last_replan = day
             actions = tuple(policy.decide(obs))
@@ -138,5 +151,4 @@ def run_episode(ep: Episode, policy: Policy) -> EpisodeResult:
             state, ep.params, exo.inflow_ml[day], exo.demand_mult[day], exo.failure
         )
         records.append(prev_rec)
-        prev_obs = obs
     return EpisodeResult(tuple(records), tuple(decisions), state)

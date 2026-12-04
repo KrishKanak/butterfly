@@ -6,6 +6,7 @@ episode_days: 90                 # days
 planning_horizon_days: 30        # days
 replan_every_days: 7             # days
 replan_storage_frac: 0.25        # fraction of capacity; crossing below triggers a replan
+replan_storage_rearm_frac: 0.30  # fraction of capacity; recovering above re-arms that trigger
 severe_shortage_storage_frac: 0.10  # fraction of capacity; below counts as a severe-shortage day
 
 reservoir:

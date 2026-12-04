@@ -3,11 +3,14 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Sequence
 
+import pytest
+from pydantic import ValidationError
+
 from simulation.actions import Action
 from simulation.config import ScenariosConfig, WorldConfig, load_agent
 from simulation.observe import observe
 from simulation.rollout import rollout
-from simulation.runner import make_episode, replan_reason, run_episode
+from simulation.runner import low_storage_armed_next, make_episode, replan_reason, run_episode
 from simulation.state import Observation, canonical_json
 from tests.conftest import make_controller
 
@@ -46,11 +49,23 @@ def test_low_storage_triggers_on_downward_crossing(
 ) -> None:
     ep = make_episode(world_cfg, scenarios_cfg, "drought", "none", 0)
     o = observe(ep.initial_state, ep.params.capacity_ml, None, ep.noise)
-    above = dataclasses.replace(o, day=10, storage_ml=0.26 * o.capacity_ml)
-    below = dataclasses.replace(o, day=11, storage_ml=0.24 * o.capacity_ml)
-    still = dataclasses.replace(o, day=12, storage_ml=0.20 * o.capacity_ml)
-    assert replan_reason(below, above, 9, world_cfg) == "low_storage"
-    assert replan_reason(still, below, 11, world_cfg) is None  # no repeat while below
+    cap = o.capacity_ml
+    fracs = [0.26, 0.24, 0.20, 0.28, 0.23, 0.31, 0.24]  # day 10..16
+    armed = True
+    fired: list[int] = []
+    for i, frac in enumerate(fracs):
+        obs = dataclasses.replace(o, day=10 + i, storage_ml=frac * cap)
+        if replan_reason(obs, 10 + i - 1, armed, world_cfg) == "low_storage":
+            fired.append(10 + i)
+        armed = low_storage_armed_next(armed, frac, world_cfg)
+    # fires at the first crossing; recovery to 0.28 is inside the hysteresis band and does
+    # not re-arm; recovery to 0.31 re-arms, so the next drop fires again
+    assert fired == [11, 16]
+
+
+def test_rearm_level_must_exceed_trigger(world_cfg: WorldConfig) -> None:
+    with pytest.raises(ValidationError):
+        WorldConfig.model_validate({**world_cfg.model_dump(), "replan_storage_rearm_frac": 0.2})
 
 
 def test_policies_receive_only_observations(
