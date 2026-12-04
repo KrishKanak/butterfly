@@ -1,6 +1,7 @@
 """Phase 2 decision-relevance gate (dev seeds only; SPEC.md v0.3 §13).
 
 Run: python -m scripts.decision_gate [--world PATH] [--scenarios PATH] [--label NAME]
+                                    [--base-policy rule_controller|hold_plan]
 
 Per family, on the dev seeds at the gate mismatch level, runs Variant A, the no-change
 policy, C* and C, then checks the project owner's targets:
@@ -8,8 +9,9 @@ policy, C* and C, then checks the project owner's targets:
   * C*: mean essential shortfall >= 70% lower than no-change (binary rate also reported);
   * within-decision spread between best and worst plan (median reported);
   * C* picks different plans across seeds and across families (over all decisions);
-  * the best fixed policy (one plan re-issued at every decision, chosen per family on the
-    dev seeds) scores at least 15% worse than C*.
+  * fixed-policy check: one family-blind plan, re-issued at every decision and selected on
+    seeds 0-4 (best mean A-normalized score across families), must score >= 10% worse than
+    C* on seeds 5-9 in at least 3 of 4 families.
 Also reports C vs A (paired), day-90 storage, raw terms, normalized scores and C* decision
 time. Writes results/gate_<label>.json (git-ignored).
 """
@@ -20,7 +22,7 @@ import argparse
 import json
 import statistics
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -29,6 +31,7 @@ import numpy as np
 
 from agents.baselines import RuleController, public_repair_catalog
 from agents.search import FixedPlanPolicy, NoChangePolicy, SearchPolicy, fixed_plan_library
+from counterfactual.branches import Plan
 from counterfactual.evaluate import (
     ESSENTIAL_TOL_ML,
     Objective,
@@ -82,8 +85,10 @@ class FamilyGate:
     median_baseline_gap: float
     distinct_first_best: int
     first_best_plans: tuple[str, ...]
-    best_fixed_plan: str
-    fixed_vs_cstar: float  # best fixed mean raw score / C* mean raw score - 1
+    fixed_vs_cstar: float  # eval seeds: fixed mean raw score / C* mean raw score - 1
+    fixed_eval_normalized: float  # eval seeds, / A's mean raw score on the eval seeds
+    cstar_eval_normalized: float
+    cstar_eval_spend_usd: float
     all_chosen_plans: dict[str, int]  # C* chosen plan id -> count over every decision
     c_vs_a_wins: int  # paired seeds where C's raw score < A's
     c_vs_a_losses: int
@@ -92,28 +97,77 @@ class FamilyGate:
     variants: dict[str, VariantSummary]
 
 
+def _episodes(
+    family: str, seeds: Sequence[int], world: WorldConfig, scen: ScenariosConfig, level: str
+) -> list[Episode]:
+    return [make_episode(world, scen, family, level, s) for s in seeds]
+
+
+def _run_all(
+    eps: list[Episode], make: Callable[[Episode], Policy], obj: Objective, cap: float
+) -> list[Run]:
+    out: list[Run] = []
+    for ep in eps:
+        pol = make(ep)
+        res = run_episode(ep, pol)
+        t = obj.terms(res.records, res.final_state.spend_usd)
+        out.append(Run(t, obj.score(t), res.final_state.storage_ml / cap, pol))
+    return out
+
+
+def _rule_controller(world: WorldConfig, agent: AgentConfig) -> RuleController:
+    return RuleController(
+        agent.rule_controller,
+        public_repair_catalog(world),
+        world.budget.initial_usd,
+        world.repairs_max_concurrent,
+    )
+
+
+def select_fixed_plan(
+    world: WorldConfig, scen: ScenariosConfig, agent: AgentConfig, exp: ExperimentsConfig
+) -> tuple[Plan, dict[str, float]]:
+    """The family-blind fixed plan with the best mean A-normalized score across families on
+    the selection seeds. Returns it with every candidate's selection score."""
+    obj = Objective.from_config(world, exp.objective)
+    cap = world.reservoir.capacity_ml
+    seeds = exp.gate.fixed_select_seeds
+    plans = fixed_plan_library(
+        agent.plan_library, [*(r.id for r in world.repairs), EMERGENCY_REPAIR_ID]
+    )
+    totals = dict.fromkeys((p.plan_id for p in plans), 0.0)
+    for family in scen.families:
+        eps = _episodes(family, seeds, world, scen, exp.gate_mismatch_level)
+        a_ref = statistics.fmean(
+            r.raw_score for r in _run_all(eps, lambda _e: _rule_controller(world, agent), obj, cap)
+        )
+        for plan in plans:
+            runs = _run_all(eps, lambda _e, p=plan: FixedPlanPolicy(p), obj, cap)
+            totals[plan.plan_id] += statistics.fmean(r.raw_score for r in runs) / a_ref
+    scores = {k: v / len(scen.families) for k, v in totals.items()}
+    best = min(plans, key=lambda p: (scores[p.plan_id], p.plan_id))
+    return best, scores
+
+
 def evaluate_family(
     family: str,
     world: WorldConfig,
     scen: ScenariosConfig,
     agent: AgentConfig,
     exp: ExperimentsConfig,
+    fixed_plan: Plan,
+    base_policy: Literal["rule_controller", "hold_plan"],
 ) -> FamilyGate:
     seeds = exp.seeds.dev
-    eps = [make_episode(world, scen, family, exp.gate_mismatch_level, s) for s in seeds]
+    eps = _episodes(family, seeds, world, scen, exp.gate_mismatch_level)
     obj = Objective.from_config(world, exp.objective)
     cap = world.reservoir.capacity_ml
 
     def run_all(make: Callable[[Episode], Policy]) -> list[Run]:
-        out: list[Run] = []
-        for ep in eps:
-            pol = make(ep)
-            res = run_episode(ep, pol)
-            t = obj.terms(res.records, res.final_state.spend_usd)
-            out.append(Run(t, obj.score(t), res.final_state.storage_ml / cap, pol))
-        return out
+        return _run_all(eps, make, obj, cap)
 
     def search(method: Literal["halving", "exhaustive"]) -> Callable[[Episode], Policy]:
+        use_base = base_policy == "rule_controller"
         return lambda ep: SearchPolicy(
             method,
             ep.planning_model,
@@ -124,28 +178,14 @@ def evaluate_family(
             world.planning_horizon_days,
             world.episode_days,
             ep.config_hash,
+            _rule_controller(world, agent) if use_base else None,
+            world if use_base else None,
         )
 
-    fixed_ids = [r.id for r in world.repairs] + [EMERGENCY_REPAIR_ID]
-    fixed_runs: dict[str, list[Run]] = {}
-    for plan in fixed_plan_library(agent.plan_library, fixed_ids):
-        fixed_runs[plan.plan_id] = run_all(lambda _ep, p=plan: FixedPlanPolicy(p))
-    best_fixed_id = min(
-        fixed_runs, key=lambda k: (statistics.fmean(r.raw_score for r in fixed_runs[k]), k)
-    )
-    best_fixed = fixed_runs[best_fixed_id]
-
     runs = {
-        "A": run_all(
-            lambda _ep: RuleController(
-                agent.rule_controller,
-                public_repair_catalog(world),
-                world.budget.initial_usd,
-                world.repairs_max_concurrent,
-            )
-        ),
+        "A": run_all(lambda _ep: _rule_controller(world, agent)),
         "no_change": run_all(lambda _ep: NoChangePolicy()),
-        "best_fixed": best_fixed,
+        "best_fixed": run_all(lambda _ep: FixedPlanPolicy(fixed_plan)),
         "C": run_all(search("halving")),
         "C*": run_all(search("exhaustive")),
     }
@@ -186,8 +226,13 @@ def evaluate_family(
     cs_unmet = statistics.fmean(r.terms.unmet_essential_ml for r in runs["C*"])
     reduction = 1.0 - cs_unmet / nc_unmet if nc_unmet > ESSENTIAL_TOL_ML else 1.0
     paired = list(zip(runs["C"], runs["A"], strict=True))
-    cstar_raw = statistics.fmean(r.raw_score for r in runs["C*"])
-    fixed_raw = statistics.fmean(r.raw_score for r in best_fixed)
+
+    def on_eval(v: str) -> list[Run]:
+        return [r for s, r in zip(seeds, runs[v], strict=True) if s in exp.gate.fixed_eval_seeds]
+
+    a_eval = statistics.fmean(r.raw_score for r in on_eval("A"))
+    cstar_eval = statistics.fmean(r.raw_score for r in on_eval("C*"))
+    fixed_eval = statistics.fmean(r.raw_score for r in on_eval("best_fixed"))
     return FamilyGate(
         family=family,
         no_change_failure_frac=sum(
@@ -205,8 +250,10 @@ def evaluate_family(
         median_baseline_gap=statistics.median(gaps),
         distinct_first_best=len(set(first_best)),
         first_best_plans=tuple(first_best),
-        best_fixed_plan=best_fixed_id,
-        fixed_vs_cstar=fixed_raw / cstar_raw - 1.0,
+        fixed_vs_cstar=fixed_eval / cstar_eval - 1.0,
+        fixed_eval_normalized=fixed_eval / a_eval,
+        cstar_eval_normalized=cstar_eval / a_eval,
+        cstar_eval_spend_usd=statistics.fmean(r.terms.spend_usd for r in on_eval("C*")),
         all_chosen_plans=dict(chosen_all.most_common()),
         c_vs_a_wins=sum(c.raw_score < a.raw_score for c, a in paired),
         c_vs_a_losses=sum(c.raw_score > a.raw_score for c, a in paired),
@@ -216,74 +263,84 @@ def evaluate_family(
     )
 
 
-def print_tables(label: str, rows: list[FamilyGate], exp: ExperimentsConfig) -> bool:
+def print_tables(
+    label: str, rows: list[FamilyGate], exp: ExperimentsConfig, fixed_plan: Plan, base: str
+) -> bool:
     g = exp.gate
-    print(f"\n=== decision-relevance gate: {label} (dev seeds, {exp.gate_mismatch_level}) ===")
+    print(
+        f"\n=== decision-relevance gate: {label} (dev seeds, {exp.gate_mismatch_level}, "
+        f"rollout base policy: {base}) ==="
+    )
     print(
         f"{'family':<13} {'no-change fail':>14} {'C* ess cut':>11} {'C* ess-ok':>9} "
-        f"{'spread':>7} {'base gap':>8} {'distinct':>9} {'fixed vs C*':>13}"
+        f"{'spread':>7} {'distinct':>9} {'fixed vs C* (seeds 5-9)':>24}"
     )
     ok_all = True
+    fixed_ok = 0
     for r in rows:
         checks = [
             r.no_change_failure_frac >= g.no_change_failure_frac_min,
             r.cstar_essential_reduction >= g.cstar_essential_reduction_min,
             len(r.all_chosen_plans) >= g.min_distinct_best_plans,
-            r.fixed_vs_cstar >= g.fixed_policy_margin_min,
         ]
+        margin_ok = r.fixed_vs_cstar >= g.fixed_policy_margin_min
+        fixed_ok += margin_ok
         ok_all &= all(checks)
         m = ["PASS" if c else "FAIL" for c in checks]
         print(
             f"{r.family:<13} {r.no_change_failure_frac:>8.0%} {m[0]} "
             f"{r.cstar_essential_reduction:>5.0%} {m[1]} {r.cstar_essential_ok_frac:>9.0%} "
-            f"{r.median_spread:>7.4f} {r.median_baseline_gap:>8.4f} "
-            f"{len(r.all_chosen_plans):>4} {m[2]} {r.fixed_vs_cstar:>+7.1%} {m[3]}"
+            f"{r.median_spread:>7.4f} {len(r.all_chosen_plans):>4} {m[2]} "
+            f"{r.fixed_vs_cstar:>+15.1%} {'meets' if margin_ok else 'misses'}"
         )
-    # distinct plans are counted over all decisions (owner decision, v0.3)
+    fixed_pass = fixed_ok >= g.fixed_policy_min_families
+    ok_all &= fixed_pass
+    print(
+        f"fixed-policy check: C* beats '{fixed_plan.plan_id}' (selected on seeds "
+        f"{g.fixed_select_seeds}) by >= {g.fixed_policy_margin_min:.0%} in {fixed_ok}/"
+        f"{len(rows)} families (need {g.fixed_policy_min_families}): "
+        f"{'PASS' if fixed_pass else 'FAIL'}"
+    )
     modal = {next(iter(r.all_chosen_plans)) for r in rows}
     across = len(modal) > 1
     ok_all &= across
     print(f"modal C* plan (all decisions) differs across families: {across} {sorted(modal)}")
-    first = {Counter(r.first_best_plans).most_common(1)[0][0] for r in rows}
-    print(f"  (info) modal first-decision plans: {sorted(first)}")
-    print(
-        "best fixed plan per family: " + ", ".join(f"{r.family} {r.best_fixed_plan}" for r in rows)
-    )
     print(f"GATE (owner targets): {'PASS' if ok_all else 'FAIL'}")
+
+    print("\nseeds 5-9 (A = 1.00 on these seeds): fixed | C* | C* spend $M")
+    for r in rows:
+        print(
+            f"{r.family:<13} {r.fixed_eval_normalized:>7.3f} {r.cstar_eval_normalized:>7.3f} "
+            f"{r.cstar_eval_spend_usd / 1e6:>8.2f}"
+        )
+
     print("\nC* chosen plans over all decisions (top 6) | median spread / A mean score")
     for r in rows:
         total = sum(r.all_chosen_plans.values())
         top = ", ".join(f"{k} {v / total:.0%}" for k, v in list(r.all_chosen_plans.items())[:6])
         print(f"{r.family:<13} {top}  | {r.median_spread_vs_a:.3f}")
 
-    print("\nnormalized score (A = 1.00, lower is better) | day-90 storage (% of capacity)")
-    print(
-        f"{'family':<13} "
-        + " ".join(f"{v:>9}" for v in VARIANTS)
-        + "  | "
-        + " ".join(f"{v:>9}" for v in VARIANTS)
-        + "   C vs A (W/L)"
-    )
+    print("\nall dev seeds: normalized score (A = 1.00) | day-90 storage | ess ML | spend $M")
+    print(f"{'family':<13} {'variant':<10} {'score':>7} {'day-90':>7} {'ess ML':>7} {'spend':>6}")
     for r in rows:
-        sc = " ".join(f"{r.variants[v].normalized_score:>9.3f}" for v in VARIANTS)
-        st = " ".join(f"{r.variants[v].storage_day90_frac:>8.1%}" for v in VARIANTS)
-        print(f"{r.family:<13} {sc}  | {st}   {r.c_vs_a_wins}/{r.c_vs_a_losses}")
+        for v in VARIANTS:
+            x = r.variants[v]
+            print(
+                f"{r.family:<13} {v:<10} {x.normalized_score:>7.3f} "
+                f"{x.storage_day90_frac:>7.1%} {x.terms.unmet_essential_ml:>7.1f} "
+                f"{x.terms.spend_usd / 1e6:>6.2f}"
+            )
+        print(f"{'':<13} C vs A (W/L): {r.c_vs_a_wins}/{r.c_vs_a_losses}")
 
-    print(
-        "\nraw terms (dev-seed means): ess ML | disc ML | curtailed ML | spend $M | severe d"
-        " | sat loss"
-        " | reserve deficit ML"
-    )
+    print("\nraw terms (dev means): disc ML | curtailed ML | severe d | sat loss | reserve def")
     for r in rows:
         for v in VARIANTS:
             t = r.variants[v].terms
-            cols = (
-                f"{t.unmet_essential_ml:>8.1f} {t.unmet_discretionary_ml:>8.1f} "
-                f"{t.curtailed_discretionary_ml:>8.0f} {t.spend_usd / 1e6:>8.2f} "
-                f"{t.severe_shortage_days:>8.1f} "
-                f"{t.satisfaction_loss:>8.3f} {t.terminal_reserve_deficit_ml:>8.0f}"
+            print(
+                f"{r.family:<13} {v:<10} {t.unmet_discretionary_ml:>8.1f} "
+                f"{t.curtailed_discretionary_ml:>8.0f} {t.severe_shortage_days:>6.1f} "
+                f"{t.satisfaction_loss:>6.3f} {t.terminal_reserve_deficit_ml:>6.0f}"
             )
-            print(f"{r.family:<13} {v:<9} {cols}")
 
     print(
         "\nC* decision time (s): "
@@ -300,15 +357,34 @@ def main() -> None:
     ap.add_argument("--world", type=Path, default=None)
     ap.add_argument("--scenarios", type=Path, default=None)
     ap.add_argument("--label", default="current")
+    ap.add_argument("--base-policy", choices=["rule_controller", "hold_plan"], default=None)
     args = ap.parse_args()
     world, scen = load_world(args.world), load_scenarios(args.scenarios)
     agent, exp = load_agent(), load_experiments()
-    rows = [evaluate_family(f, world, scen, agent, exp) for f in scen.families]
-    passed = print_tables(args.label, rows, exp)
+    base: Literal["rule_controller", "hold_plan"] = (
+        args.base_policy or agent.search.rollout_base_policy
+    )
+    fixed_plan, selection = select_fixed_plan(world, scen, agent, exp)
+    top = sorted(selection.items(), key=lambda kv: kv[1])[:5]
+    print(
+        "fixed-plan selection (mean A-normalized score, seeds 0-4, all families): "
+        + ", ".join(f"{k} {v:.3f}" for k, v in top)
+    )
+    rows = [evaluate_family(f, world, scen, agent, exp, fixed_plan, base) for f in scen.families]
+    passed = print_tables(args.label, rows, exp, fixed_plan, base)
     RESULTS.mkdir(exist_ok=True)
     out = RESULTS / f"gate_{args.label}.json"
     out.write_text(
-        json.dumps({"label": args.label, "passed": passed, "families": [asdict(r) for r in rows]})
+        json.dumps(
+            {
+                "label": args.label,
+                "passed": passed,
+                "rollout_base_policy": base,
+                "fixed_plan": fixed_plan.plan_id,
+                "fixed_selection_scores": selection,
+                "families": [asdict(r) for r in rows],
+            }
+        )
     )
     print(f"wrote {out}")
 

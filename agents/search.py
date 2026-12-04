@@ -23,6 +23,7 @@ from simulation.actions import Action
 from simulation.config import PlanLibraryConfig, SearchConfig
 from simulation.forecast import Forecaster
 from simulation.mismatch import PlanningModel
+from simulation.replan import Policy, ReplanRule
 from simulation.state import Observation
 
 
@@ -145,8 +146,12 @@ class SearchPolicy:
         horizon_days: int,
         episode_days: int,
         config_hash: str,
+        base_policy: Policy | None = None,
+        replan: ReplanRule | None = None,
     ) -> None:
         self.method = method
+        self._base_policy = base_policy
+        self._replan = replan
         self._model = model
         self._forecaster = forecaster
         self._search = search
@@ -170,6 +175,8 @@ class SearchPolicy:
             self._objective,
             RolloutBudget(limit),
             self._config_hash,
+            self._base_policy,
+            self._replan,
         )
         feasible: list[Plan] = []
         infeasible: list[tuple[str, str]] = []

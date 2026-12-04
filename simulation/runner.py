@@ -6,9 +6,7 @@ the decision gate. Policies receive only ``Observation`` objects.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
 
 from simulation.actions import Action, Applied, apply_action
 from simulation.config import ScenariosConfig, WorldConfig, config_hash
@@ -22,9 +20,21 @@ from simulation.mismatch import (
     true_params,
 )
 from simulation.observe import ObservationNoise, build_observation_noise, observe
+from simulation.replan import Policy, low_storage_armed_next, replan_reason
 from simulation.rng import Stream, stream_rng
 from simulation.scenarios import Exogenous, build_exogenous
 from simulation.state import Observation, SimState, StepRecord, WorldParams, initial_state
+
+__all__ = [
+    "DecisionLog",
+    "Episode",
+    "EpisodeResult",
+    "Policy",
+    "low_storage_armed_next",
+    "make_episode",
+    "replan_reason",
+    "run_episode",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,10 +92,6 @@ def make_episode(
     )
 
 
-class Policy(Protocol):
-    def decide(self, obs: Observation) -> Sequence[Action]: ...
-
-
 @dataclass(frozen=True, slots=True)
 class DecisionLog:
     day: int
@@ -100,34 +106,6 @@ class EpisodeResult:
     decisions: tuple[DecisionLog, ...]
     final_state: SimState
     observations: tuple[Observation, ...] = ()  # what the planner saw each day, before acting
-
-
-def replan_reason(
-    obs: Observation, last_replan_day: int | None, low_storage_armed: bool, cfg: WorldConfig
-) -> str | None:
-    """Why to replan today, or None.
-
-    The low-storage trigger fires once when storage falls below ``replan_storage_frac``
-    while armed; see ``low_storage_armed_next`` for re-arming.
-    """
-    if last_replan_day is None:
-        return "start"
-    if obs.failure_day is not None and obs.failure_day == obs.day - 1:
-        return "pipe_failure"
-    if low_storage_armed and obs.storage_frac < cfg.replan_storage_frac:
-        return "low_storage"
-    if obs.day - last_replan_day >= cfg.replan_every_days:
-        return "cadence"
-    return None
-
-
-def low_storage_armed_next(armed: bool, storage_frac: float, cfg: WorldConfig) -> bool:
-    """Disarm below the trigger level; re-arm only after recovering above the re-arm level."""
-    if storage_frac < cfg.replan_storage_frac:
-        return False
-    if storage_frac > cfg.replan_storage_rearm_frac:
-        return True
-    return armed
 
 
 def run_episode(ep: Episode, policy: Policy) -> EpisodeResult:

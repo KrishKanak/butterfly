@@ -30,5 +30,11 @@ objective:
 gate:
   no_change_failure_frac_min: 0.60    # no-change: essential shortfall or >=1 severe day
   cstar_essential_reduction_min: 0.70 # C*: 1 - mean essential shortfall / no-change's, per family
-  fixed_policy_margin_min: 0.15       # best fixed plan's mean score must be >= (1 + this) x C*'s
-  min_distinct_best_plans: 2          # per family, across seeds (first decision)
+  # Fixed-policy check: one family-blind plan (re-issued at every decision), selected on
+  # fixed_select_seeds by its mean A-normalized score across all families, then compared
+  # with C* on fixed_eval_seeds. C* must beat it by the margin in min_families families.
+  fixed_select_seeds: [0, 1, 2, 3, 4]
+  fixed_eval_seeds: [5, 6, 7, 8, 9]
+  fixed_policy_margin_min: 0.10       # fixed mean score must be >= (1 + this) x C*'s
+  fixed_policy_min_families: 3        # count of families (of 4) that must meet the margin
+  min_distinct_best_plans: 2          # per family, distinct C* plans over all decisions

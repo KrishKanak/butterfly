@@ -42,9 +42,13 @@ def observe(
     state: SimState,
     capacity_ml: float,
     prev: StepRecord | None,
-    noise: ObservationNoise,
+    noise: ObservationNoise | None,
 ) -> Observation:
-    """Build the permitted observation at the start of ``state.day``."""
+    """Build the permitted observation at the start of ``state.day``.
+
+    ``noise=None`` gives exact readings; planning rollouts use it to observe their own
+    simulated (believed) state, which holds no hidden world values.
+    """
     if prev is None:
         inflow_obs = None
         metered = None
@@ -52,8 +56,10 @@ def observe(
         prev_res = None
         prev_dist = None
     else:
-        inflow_obs = prev.inflow_ml * noise.inflow_factor[prev.day]
-        factors = noise.delivery_factor[prev.day]
+        inflow_obs = prev.inflow_ml * (noise.inflow_factor[prev.day] if noise else 1.0)
+        factors = (
+            noise.delivery_factor[prev.day] if noise else (1.0,) * len(prev.served_essential_ml)
+        )
         metered = tuple(
             (e + g) * f
             for e, g, f in zip(

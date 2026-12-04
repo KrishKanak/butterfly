@@ -282,6 +282,7 @@ class SearchConfig(StrictModel):
     forecast_samples: int = Field(ge=1)
     rollout_budget: int = Field(ge=1)
     halving_eta: int = Field(ge=2)
+    rollout_base_policy: Literal["rule_controller", "hold_plan"]
 
 
 class ImportOption(StrictModel):
@@ -358,8 +359,17 @@ class ObjectiveConfig(StrictModel):
 class GateConfig(StrictModel):
     no_change_failure_frac_min: float = Field(ge=0, le=1)
     cstar_essential_reduction_min: float = Field(ge=0, le=1)
+    fixed_select_seeds: list[int] = Field(min_length=1)
+    fixed_eval_seeds: list[int] = Field(min_length=1)
     fixed_policy_margin_min: float = Field(ge=0)
+    fixed_policy_min_families: int = Field(ge=1)
     min_distinct_best_plans: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _disjoint(self) -> Self:
+        if set(self.fixed_select_seeds) & set(self.fixed_eval_seeds):
+            raise ValueError("fixed-policy selection and evaluation seeds must be disjoint")
+        return self
 
 
 class ExperimentsConfig(StrictModel):
@@ -367,6 +377,13 @@ class ExperimentsConfig(StrictModel):
     gate_mismatch_level: str
     objective: ObjectiveConfig
     gate: GateConfig
+
+    @model_validator(mode="after")
+    def _gate_seeds_are_dev(self) -> Self:
+        dev = set(self.seeds.dev)
+        if not set(self.gate.fixed_select_seeds + self.gate.fixed_eval_seeds) <= dev:
+            raise ValueError("fixed-policy seeds must be development seeds")
+        return self
 
 
 # --------------------------------------------------------------------------- loading

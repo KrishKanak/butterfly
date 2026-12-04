@@ -14,7 +14,9 @@ from dataclasses import dataclass
 from hypothesis import given
 from hypothesis import strategies as st
 
+from agents.baselines import RuleController, public_repair_catalog
 from simulation.actions import Applied, ApplyResult, Rejected, apply_action
+from simulation.config import load_agent
 from simulation.engine import step
 from simulation.forecast import sample_forecast
 from simulation.mismatch import belief_state
@@ -31,6 +33,8 @@ from simulation.state import (
     leakage_frac,
 )
 from tests.strategies import SCENARIOS, WORLD, Day, scenario_st
+
+AGENT = load_agent()
 
 REL = 1e-9
 
@@ -221,6 +225,22 @@ def test_planning_rollouts_never_read_hidden_state(
     ra = rollout(obs_a, ep.planning_model, fc.inflow_ml[0], fc.demand_mult[0])
     rb = rollout(obs_b, ep.planning_model, fc.inflow_ml[0], fc.demand_mult[0])
     assert canonical_json(ra.records) == canonical_json(rb.records)
+    # the reactive base policy only ever sees the rollout's simulated observations
+    base = RuleController(
+        AGENT.rule_controller,
+        public_repair_catalog(WORLD),
+        WORLD.budget.initial_usd,
+        WORLD.repairs_max_concurrent,
+    )
+    fail = fc.failures[0]
+    rc = rollout(
+        obs_a, ep.planning_model, fc.inflow_ml[0], fc.demand_mult[0], None, fail, base, WORLD
+    )
+    rd = rollout(
+        obs_b, ep.planning_model, fc.inflow_ml[0], fc.demand_mult[0], None, fail, base, WORLD
+    )
+    assert canonical_json(rc.records) == canonical_json(rd.records)
+    assert canonical_json(rc.base_decisions) == canonical_json(rd.base_decisions)
 
 
 def test_planner_entry_points_cannot_receive_hidden_types() -> None:

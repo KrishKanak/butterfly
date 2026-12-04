@@ -14,6 +14,9 @@ search:
   forecast_samples: 10              # count; shared by every plan in a decision (CRN)
   rollout_budget: 100               # rollouts per decision for Variant C
   halving_eta: 3                    # successive-halving keep ratio (keep 1/eta per round)
+  # Rollout base policy after the candidate plan's first interval (SPEC.md v0.3 §7):
+  # rule_controller = Variant A's rules react at each replan point; hold_plan = open loop.
+  rollout_base_policy: rule_controller
 plan_library:
   restriction_levels: [0, 1, 2, 3]  # levels offered
   include_repairs: true             # each currently available repair is one option (plus none)

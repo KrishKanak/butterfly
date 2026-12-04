@@ -24,6 +24,7 @@ from simulation.actions import (
 )
 from simulation.forecast import Forecast
 from simulation.mismatch import PlanningModel, belief_state
+from simulation.replan import Policy, ReplanRule
 from simulation.rollout import rollout
 from simulation.state import state_hash
 
@@ -81,6 +82,7 @@ class Branch:
     forecast_sample_hash: str
     model_hash: str
     config_hash: str
+    base_policy: str  # what controlled the rollout after the plan's first interval
     terms: Terms
     score: float
     violations: int
@@ -97,7 +99,16 @@ class BranchManager:
         objective: Objective,
         budget: RolloutBudget,
         config_hash: str,
+        base_policy: Policy | None = None,
+        replan: ReplanRule | None = None,
     ) -> None:
+        """``base_policy`` with ``replan``: rollout-algorithm evaluation (the plan acts until
+        the first replan point, then the base policy); neither: the plan is held open-loop."""
+        if (base_policy is None) != (replan is None):
+            raise ValueError("base_policy and replan must be given together")
+        self._base_policy = base_policy
+        self._replan = replan
+        self._base_name = "hold_plan" if base_policy is None else type(base_policy).__name__
         self.snapshot = snapshot
         self._model = model
         self._forecast = forecast
@@ -140,6 +151,8 @@ class BranchManager:
                 self._forecast.demand_mult[i],
                 {0: plan.actions()},
                 self._forecast.failures[i],
+                self._base_policy,
+                self._replan,
             )
             terms = self._objective.terms(
                 result.records, result.final_state.spend_usd - obs.spend_usd
@@ -153,6 +166,7 @@ class BranchManager:
                 forecast_sample_hash=self._sample_hashes[i],
                 model_hash=self._model_hash,
                 config_hash=self._config_hash,
+                base_policy=self._base_name,
                 terms=terms,
                 score=self._objective.score(terms),
                 violations=len(result.rejections),
