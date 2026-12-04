@@ -87,10 +87,11 @@ class ImportConfig(StrictModel):
     delivery_point: Literal["reservoir", "district"]
     district_max_ml_per_day: float = Field(gt=0)
 
-    @property
-    def effective_max_ml_per_day(self) -> float:
-        """Combined arrival cap that applies in the configured delivery mode."""
-        if self.delivery_point == "district":
+    def effective_max_ml_per_day(
+        self, delivery_point: Literal["reservoir", "district"] | None = None
+    ) -> float:
+        """Combined arrival cap for ``delivery_point`` (default: the configured one)."""
+        if (delivery_point or self.delivery_point) == "district":
             return min(self.max_ml_per_day, self.district_max_ml_per_day)
         return self.max_ml_per_day
 
@@ -208,6 +209,7 @@ class ScenarioFamily(StrictModel):
     inflow_mean_ml_per_day: float = Field(ge=0)
     demand_surge: DemandSurgeConfig | None = None
     pipe_failure: PipeFailureConfig | None = None
+    import_delivery_point: Literal["reservoir", "district"] | None = None  # overrides world
 
 
 class MismatchLevel(StrictModel):
@@ -243,8 +245,99 @@ class RuleControllerConfig(StrictModel):
         return self
 
 
+class SearchConfig(StrictModel):
+    forecast_samples: int = Field(ge=1)
+    rollout_budget: int = Field(ge=1)
+    halving_eta: int = Field(ge=2)
+
+
+class ImportOption(StrictModel):
+    volume_ml: float = Field(gt=0)
+    days: int = Field(ge=1)
+
+
+class PlanLibraryConfig(StrictModel):
+    restriction_levels: tuple[int, ...] = Field(min_length=1)
+    include_repairs: bool
+    imports: tuple[ImportOption, ...]
+
+    @model_validator(mode="after")
+    def _levels(self) -> Self:
+        if any(not 0 <= lv <= 3 for lv in self.restriction_levels):
+            raise ValueError("restriction levels must lie in 0..3")
+        if len(set(self.restriction_levels)) != len(self.restriction_levels):
+            raise ValueError("restriction levels must be unique")
+        return self
+
+
 class AgentConfig(StrictModel):
     rule_controller: RuleControllerConfig
+    search: SearchConfig
+    plan_library: PlanLibraryConfig
+
+
+# --------------------------------------------------------------------------- experiments
+
+
+class SeedsConfig(StrictModel):
+    dev: tuple[int, ...] = Field(min_length=1)
+    test_first: int
+    test_per_family: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _disjoint(self) -> Self:
+        test = range(self.test_first, self.test_first + self.test_per_family)
+        if any(s in test for s in self.dev):
+            raise ValueError("dev seeds must not overlap held-out test seeds")
+        return self
+
+
+class ObjectiveWeights(StrictModel):
+    unmet_essential: float = Field(ge=0)
+    unmet_discretionary: float = Field(ge=0)
+    spend: float = Field(ge=0)
+    severe_shortage_days: float = Field(ge=0)
+    satisfaction_loss: float = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _sum_to_one(self) -> Self:
+        total = (
+            self.unmet_essential
+            + self.unmet_discretionary
+            + self.spend
+            + self.severe_shortage_days
+            + self.satisfaction_loss
+        )
+        if abs(total - 1.0) > 1e-9:
+            raise ValueError("objective weights must sum to 1")
+        return self
+
+
+class NormalizerFloors(StrictModel):
+    unmet_essential_ml: float = Field(gt=0)
+    unmet_discretionary_ml: float = Field(gt=0)
+    spend_usd: float = Field(gt=0)
+    severe_shortage_days: float = Field(gt=0)
+    satisfaction_loss: float = Field(gt=0)
+
+
+class ObjectiveConfig(StrictModel):
+    weights: ObjectiveWeights
+    normalizer_floors: NormalizerFloors
+
+
+class GateConfig(StrictModel):
+    no_change_failure_frac_min: float = Field(ge=0, le=1)
+    cstar_essential_ok_frac_min: float = Field(ge=0, le=1)
+    spread_min_ratio: float = Field(ge=1)
+    min_distinct_best_plans: int = Field(ge=1)
+
+
+class ExperimentsConfig(StrictModel):
+    seeds: SeedsConfig
+    gate_mismatch_level: str
+    objective: ObjectiveConfig
+    gate: GateConfig
 
 
 # --------------------------------------------------------------------------- loading
@@ -265,6 +358,10 @@ def load_scenarios(path: Path | None = None) -> ScenariosConfig:
 
 def load_agent(path: Path | None = None) -> AgentConfig:
     return AgentConfig.model_validate(_read_yaml(path or CONFIG_DIR / "agent.yaml"))
+
+
+def load_experiments(path: Path | None = None) -> ExperimentsConfig:
+    return ExperimentsConfig.model_validate(_read_yaml(path or CONFIG_DIR / "experiments.yaml"))
 
 
 def config_hash(*models: BaseModel) -> str:

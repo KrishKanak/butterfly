@@ -74,3 +74,28 @@ def sample_forecast(
         inflow.append(tuple(float(v) * scale for v in im))
         demand.append(tuple(float(v) for v in dm))
     return Forecast(day=day, inflow_ml=tuple(inflow), demand_mult=tuple(demand))
+
+
+class Forecaster:
+    """Planner-facing forecast source.
+
+    Holds the episode's root seed privately so planner code can draw decision forecasts
+    without ever holding a seed that could regenerate the WORLD stream.
+    """
+
+    __slots__ = ("_model", "_root_seed")
+
+    def __init__(self, model: PlanningModel, root_seed: int) -> None:
+        self._model = model
+        self._root_seed = root_seed
+
+    def forecast(self, obs: Observation, horizon_days: int, n_samples: int) -> Forecast:
+        return sample_forecast(
+            self._model,
+            self._root_seed,
+            obs.day,
+            obs.prev_inflow_obs_ml,
+            horizon_days,
+            n_samples,
+            observed_demand_index(obs, self._model),
+        )

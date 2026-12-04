@@ -14,6 +14,7 @@ from simulation.config import (
     load_scenarios,
     load_world,
 )
+from simulation.state import WorldParams
 
 
 def test_defaults_load(world_cfg: WorldConfig, scenarios_cfg: ScenariosConfig) -> None:
@@ -103,3 +104,16 @@ def test_config_hash_stable_and_sensitive(world_cfg: WorldConfig) -> None:
     changed = world_cfg.model_copy(update={"episode_days": 91})
     assert config_hash(changed) != config_hash(world_cfg)
     assert load_agent().rule_controller.level1_below_storage_frac == 0.6
+
+
+def test_family_can_override_import_delivery_point(
+    world_cfg: WorldConfig, scenarios_cfg: ScenariosConfig
+) -> None:
+    fam = scenarios_cfg.families["pipe_failure"].model_copy(
+        update={"import_delivery_point": "district"}
+    )
+    params = WorldParams.from_config(world_cfg, fam)
+    assert params.import_delivery_point == "district"
+    assert params.import_max_ml_per_day == world_cfg.imports.district_max_ml_per_day
+    default = WorldParams.from_config(world_cfg, scenarios_cfg.families["pipe_failure"])
+    assert default.import_delivery_point == world_cfg.imports.delivery_point

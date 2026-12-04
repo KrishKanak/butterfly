@@ -1,0 +1,65 @@
+# DIAGNOSTIC (not a proposal): retune_v1 with the planning horizon extended to the episode end.
+# BUTTERFLY world configuration (SPEC.md §5, §6).
+# Units: water in megalitres (ML), money in dollars ($), time in days.
+# Values are provisional; they are retuned at the Phase 2 decision-relevance gate.
+
+episode_days: 90                 # days
+planning_horizon_days: 90        # days (DIAGNOSTIC ONLY: was 30; SPEC.md §5 locks 30)
+replan_every_days: 7             # days
+replan_storage_frac: 0.25        # fraction of capacity; crossing below triggers a replan
+replan_storage_rearm_frac: 0.30  # fraction of capacity; recovering above re-arms that trigger
+severe_shortage_storage_frac: 0.10  # fraction of capacity; below counts as a severe-shortage day
+
+reservoir:
+  capacity_ml: 12000.0           # ML
+
+network:
+  q_max_ml_per_day: 150.0        # ML/day, max withdrawal through the network
+  leakage_frac: 0.22             # fraction of withdrawal lost (true nominal value)
+  leakage_min_frac: 0.08         # fraction, floor reachable by repairs
+  leakage_max_frac: 0.60         # fraction, ceiling under failures
+
+demand:
+  restriction_elasticity: 0.6    # dimensionless; discretionary x (1 - eps * level / 3)
+  noise:                         # multiplicative AR(1) noise on all demand
+    ar1_phi: 0.7                 # dimensionless, daily autocorrelation
+    sigma: 0.05                  # dimensionless, marginal std of log multiplier
+
+inflow_process:                  # lognormal AR(1) around the scenario mean
+  ar1_phi: 0.8                   # dimensionless, daily autocorrelation
+  sigma: 0.35                    # dimensionless, marginal std of log inflow
+
+districts:                       # population in persons; demand in litres/person/day (converted to ML)
+  - {id: central,        population: 120000, essential_lpcd: 110.0, discretionary_lpcd: 130.0, priority: 1.0}
+  - {id: north,          population: 100000, essential_lpcd: 100.0, discretionary_lpcd: 140.0, priority: 1.0}
+  - {id: south_hospital, population:  80000, essential_lpcd: 180.0, discretionary_lpcd: 100.0, priority: 2.0}
+  - {id: east,           population: 100000, essential_lpcd: 100.0, discretionary_lpcd: 120.0, priority: 1.0}
+
+repairs:                         # leakage_reduction in absolute fraction points; cost in $; duration in days
+  - {id: pressure_mgmt, leakage_reduction: 0.03, cost_usd: 1200000.0, duration_days: 7}
+  - {id: south_ring,    leakage_reduction: 0.05, cost_usd: 3000000.0, duration_days: 14}
+  - {id: north_trunk,   leakage_reduction: 0.06, cost_usd: 4000000.0, duration_days: 21}
+repairs_max_concurrent: 2        # count
+
+imports:
+  cost_usd_per_ml: 2500.0        # $/ML
+  order_fee_usd: 50000.0         # $ per order
+  lead_time_days: 3              # days from order to first arrival
+  max_ml_per_day: 30.0           # ML/day, combined arrival cap across all orders
+  max_days: 30                   # days, max delivery window of one order
+  delivery_point: reservoir      # reservoir | district
+  district_max_ml_per_day: 20.0  # ML/day, combined cap when delivery_point = district
+
+budget:
+  initial_usd: 10000000.0        # $
+
+satisfaction:                    # bounded proxy, not a model of human behaviour
+  initial: 0.85                  # [0, 1]
+  rate_per_day: 0.15             # fraction of the gap to target closed per day
+  restriction_penalty_per_level: 0.12   # target reduction per restriction level
+  unmet_essential_weight: 1.0    # target reduction per unit unmet essential fraction
+  unmet_discretionary_weight: 0.3  # target reduction per unit unmet discretionary fraction
+
+observation_noise:               # multiplicative lognormal measurement noise (mean-preserving)
+  delivery_sigma: 0.07           # dimensionless, metered district deliveries
+  inflow_sigma: 0.03             # dimensionless, gauged reservoir inflow

@@ -24,7 +24,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["simulation", "agents"]
+packages = ["simulation", "counterfactual", "agents"]
 
 [tool.ruff]
 line-length = 100
@@ -35,7 +35,7 @@ extend-exclude = [".venv"]
 select = ["E", "F", "I", "B", "UP", "SIM", "NPY", "RUF"]
 
 [tool.pyright]
-include = ["simulation", "agents", "benchmarks", "scripts", "tests"]
+include = ["simulation", "counterfactual", "agents", "benchmarks", "scripts", "tests"]
 exclude = [".venv"]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"

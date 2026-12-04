@@ -55,6 +55,7 @@ class WorldParams:
     def from_config(cls, cfg: WorldConfig, family: ScenarioFamily) -> WorldParams:
         """Nominal (true) parameters for one scenario family."""
         failure = family.pipe_failure
+        delivery = family.import_delivery_point or cfg.imports.delivery_point
         return cls(
             capacity_ml=cfg.reservoir.capacity_ml,
             q_max_ml_per_day=cfg.network.q_max_ml_per_day,
@@ -79,9 +80,9 @@ class WorldParams:
             import_cost_usd_per_ml=cfg.imports.cost_usd_per_ml,
             import_order_fee_usd=cfg.imports.order_fee_usd,
             import_lead_time_days=cfg.imports.lead_time_days,
-            import_max_ml_per_day=cfg.imports.effective_max_ml_per_day,
+            import_max_ml_per_day=cfg.imports.effective_max_ml_per_day(delivery),
             import_max_days=cfg.imports.max_days,
-            import_delivery_point=cfg.imports.delivery_point,
+            import_delivery_point=delivery,
             sat_rate=cfg.satisfaction.rate_per_day,
             sat_restriction_penalty=cfg.satisfaction.restriction_penalty_per_level,
             sat_unmet_essential_weight=cfg.satisfaction.unmet_essential_weight,

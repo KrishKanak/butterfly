@@ -1,0 +1,32 @@
+# BUTTERFLY experiment configuration. Phase 2 uses dev seeds only.
+
+seeds:
+  dev: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]   # tuning / gate seeds
+  test_first: 1000                      # held-out test seeds start here; never used before Phase 4
+  test_per_family: 30                   # count
+
+gate_mismatch_level: moderate
+
+# SPEC.md §9.2 objective (lower is better). Each term is divided by the Variant A
+# dev-seed mean of that term for the family, floored at the value below so a term that
+# Variant A never incurs (e.g. zero essential shortfall) does not divide by zero.
+objective:
+  weights:
+    unmet_essential: 0.45
+    unmet_discretionary: 0.15
+    spend: 0.20
+    severe_shortage_days: 0.15
+    satisfaction_loss: 0.05
+  normalizer_floors:
+    unmet_essential_ml: 43.0          # ML, ~1% of 90-day essential demand
+    unmet_discretionary_ml: 45.0      # ML, ~1% of 90-day discretionary demand
+    spend_usd: 100000.0               # $, 1% of initial budget
+    severe_shortage_days: 1.0         # days
+    satisfaction_loss: 0.01           # dimensionless
+
+# Phase 2 decision-relevance gate (targets set by the project owner, dev seeds only).
+gate:
+  no_change_failure_frac_min: 0.60    # no-change: essential shortfall or >=1 severe day
+  cstar_essential_ok_frac_min: 0.70   # C*: no essential shortfall
+  spread_min_ratio: 1.25              # proposed: median worst/best plan objective per decision
+  min_distinct_best_plans: 2          # per family, across seeds (first decision)
