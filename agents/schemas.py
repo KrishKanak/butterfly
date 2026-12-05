@@ -22,8 +22,9 @@ class Strict(BaseModel):
 class PlanSpec(Strict):
     """A plan in the same space as Variant C's library."""
 
-    restriction: int = Field(
-        ge=0, le=3, description="water-use restriction level to hold (0 = none, 3 = strongest)"
+    # An enum rather than ge/le bounds: structured outputs enforce enums, not numeric bounds.
+    restriction: Literal[0, 1, 2, 3] = Field(
+        description="water-use restriction level to hold (0 = none, 3 = strongest)"
     )
     repair: str | None = Field(
         default=None, description="id of a repair to start now (status must be available), or null"
@@ -43,7 +44,14 @@ class PlanRequest(PlanSpec):
 
 # --------------------------------------------------------------------------- LLM outputs
 
-RATIONALE = Field(max_length=600, description="one or two sentences: why, citing evidence")
+# Part of the reply contract (sent to the model in each schema), hence a schema constant.
+# The API does not enforce maxLength; the planner's validation does, and a longer reply is a
+# runaway (invalid: one retry, then fallback). Rationale is the last field of every reply.
+MAX_RATIONALE_CHARS = 300  # characters
+RATIONALE = Field(
+    max_length=MAX_RATIONALE_CHARS,
+    description=f"one or two sentences, under {MAX_RATIONALE_CHARS} characters, citing evidence",
+)
 
 
 class ProposePlans(Strict):
@@ -61,10 +69,10 @@ class DChoice(Strict):
     plans: list[PlanRequest] | None = Field(
         default=None, description="plans to simulate next (action=revise)"
     )
-    rationale: str = RATIONALE
     evidence: list[str] = Field(
         default_factory=lambda: [], description="plan ids whose results support the choice"
     )
+    rationale: str = RATIONALE
 
     @model_validator(mode="after")
     def _consistent(self) -> DChoice:
@@ -79,8 +87,8 @@ class DFinalCommit(Strict):
     """Variant D, after the revision: commit one simulated plan."""
 
     plan_id: str
-    rationale: str = RATIONALE
     evidence: list[str] = Field(default_factory=lambda: [])
+    rationale: str = RATIONALE
 
 
 class BCommit(Strict):
@@ -323,6 +331,20 @@ class LLMCallRecord(Strict):
     cached: bool
     valid: bool
     error: str | None
+    # Hosted backends only (zero / None for the mock). Thinking content is never recorded:
+    # only whether thinking was on and how many tokens it used.
+    input_tokens: int = 0  # uncached prompt tokens
+    cache_write_tokens: int = 0
+    cache_read_tokens: int = 0
+    thinking_on: bool = False
+    thinking_tokens: int = 0
+    cost_usd: float = 0.0  # billed by this call ($); 0 when served from the response cache
+    latency_s: float | None = None  # seconds; None when served from the response cache
+    served_model: str | None = None
+    stop_reason: str | None = None
+    request_id: str | None = None
+    # The reply ran too long: cut off at max_tokens, or a rationale over the limit.
+    runaway: bool = False
 
 
 class ToolCallRecord(Strict):

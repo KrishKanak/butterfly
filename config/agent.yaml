@@ -32,13 +32,15 @@ plan_library:
     - {volume_ml: 300.0, days: 30}  # ML, days -> 10 ML/day
     - {volume_ml: 900.0, days: 30}  # ML, days -> 30 ML/day (the daily cap)
 
-# LLM planner, Variants B and D (SPEC.md v0.3 §8). Phase 3a: mock backend only.
+# LLM planner, Variants B and D (SPEC.md v0.3.2 §8). Default backend is the mock; hosted runs
+# select backend/model on the command line (scripts/run_hosted.py, scripts/probe_hosted.py).
 llm:
-  backend: mock                     # mock | local (3b) | hosted (optional; needs owner approval)
+  backend: mock                     # mock | hosted (Anthropic API) | local (optional, later)
   model: mock-heuristic-v1          # recorded in every result file
-  temperature: 0.0                  # dimensionless
-  max_tokens: 1024                  # tokens per response
-  prompt_version: 3a-1              # bump when prompt templates change
+  temperature: 0.0                  # dimensionless; mock only (hosted models reject sampling params)
+  max_tokens: 1024                  # tokens per response (thinking off)
+  prompt_version: 3b-3              # bump when prompt templates change
+  prompt_significant_digits: 4      # count; floats in tool outputs shown to the LLM
   max_retries: 1                    # invalid outputs tolerated per decision before fallback (A+)
   max_llm_calls_per_decision: 6     # count; exceeding it triggers fallback
   max_tool_calls_per_decision: 30   # count; the registry refuses further calls
@@ -50,3 +52,62 @@ llm:
   compare_score_decimals: 5         # decimal places of scores (points) in compare_plans output
   compare_ml_decimals: 1            # decimal places of volumes (ML) in compare_plans output
   cache_path: .cache/llm_responses.jsonl  # git-ignored; responses keyed by (prompt hash, model, params)
+  # Hosted backend: Anthropic API via the official SDK (SPEC.md v0.3.2 §8.4, §9.5).
+  hosted:
+    api_key_env: ANTHROPIC_API_KEY  # read from the environment or env_file; never printed/logged
+    env_file: .env                  # git-ignored
+    pricing_source: https://platform.claude.com/docs/en/about-claude/pricing
+    pricing_checked: "2026-12-04"   # date the prices below were read from pricing_source
+    # off | adaptive. Models that cannot turn thinking off (thinking_off: null) run adaptive
+    # regardless. Thinking content is never stored, logged or shown: only on/off and tokens.
+    thinking: "off"
+    effort: medium                  # low | medium | high (thinking off allows at most high)
+    # Reply limits per step (tokens, thinking off). Probe (2026-12-04): valid replies used at
+    # most ~350 output tokens; runaway replies ran to the limit, so limits stay tight.
+    max_tokens_by_step:
+      ProposePlans: 1024            # tokens; up to 5 plans + rationale
+      DChoice: 512                  # tokens; commit, or revise with up to 5 plans
+      DFinalCommit: 512             # tokens
+      BCommit: 512                  # tokens
+    # Added to the step limit when thinking is on (thinking counts toward max_tokens). Probe:
+    # at most 706 thinking tokens per call. Opus propose = 1024 + 2048 = 3072 tokens.
+    thinking_allowance_tokens: 2048
+    cache_ttl: 5m                   # prompt-cache lifetime: 5m | 1h
+    # Breakpoint on the conversation so far, for the next call of the same decision. Off:
+    # the probe showed it is never read back (each D step uses a different reply schema,
+    # and cached prefixes do not carry across schemas), so it only added 1.25x writes.
+    cache_conversation: false
+    timeout_s: 120.0                # seconds per API request (SDK retries on top)
+    sdk_max_retries: 2              # count; SDK retries on 429/5xx/connection errors
+    cost_cap_usd: 5.0               # $ per run ID (across resumes); a run stops cleanly when reached
+    # Worst-case pre-call cost check counts prompt tokens as characters / this (chars/token;
+    # deliberately low so the check over-estimates and the cap is never crossed).
+    worst_case_chars_per_token: 2.0
+    models:
+      claude-opus-5-5:
+        thinking_off: null           # cannot be turned off (400); always adaptive, effort controls it
+        max_prompt_tokens: 1000000   # tokens; one price tier across the context window
+        prices_usd_per_mtok:         # $ per million tokens
+          input: 4.00
+          cache_write_5m: 5.00
+          cache_write_1h: 8.00
+          cache_read: 0.20
+          output: 20.00
+      claude-sonnet-5-5:
+        thinking_off: between_tools  # Sonnet 5.5 rejects "disabled"
+        max_prompt_tokens: 1000000   # tokens; one price tier across the context window
+        prices_usd_per_mtok:         # $ per million tokens
+          input: 2.00
+          cache_write_5m: 2.50
+          cache_write_1h: 4.00
+          cache_read: 0.10
+          output: 10.00
+      claude-haiku-5-5:
+        thinking_off: disabled
+        max_prompt_tokens: 100000    # tokens; prices below hold up to here (higher tier above)
+        prices_usd_per_mtok:         # $ per million tokens
+          input: 0.10
+          cache_write_5m: 0.125
+          cache_write_1h: 0.20
+          cache_read: 0.01
+          output: 0.50

@@ -15,7 +15,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Hosted LLM backend (SPEC.md v0.3.2 §8.4, §11): the official Anthropic Python SDK.
+hosted = [
+    "anthropic>=2.17,<3",
+]
 dev = [
+    "anthropic>=2.17,<3",  # the hosted client's fake-transport tests build a real SDK client
     "pytest>=8.0",
     "hypothesis>=6.100",
     "pyright>=1.1.380",
@@ -49,7 +54,8 @@ reportPrivateUsage = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q -m 'not bench'"
+addopts = "-q -m 'not bench and not anthropic'"
 markers = [
     "bench: opt-in performance check (run with -m bench)",
+    "anthropic: opt-in live call to the Anthropic API (run with -m anthropic; needs .env, costs money)",
 ]

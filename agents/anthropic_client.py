@@ -1,0 +1,216 @@
+"""Hosted LLM backend: Claude through the official Anthropic Python SDK (SPEC.md v0.3.2 §8.4).
+
+Request shape, per call:
+
+- **Structured outputs** (``output_config.format`` with the output model's JSON schema) make
+  every reply schema-valid JSON. Forced tool use is not available on Claude Sonnet 5.5.
+  Constraints the API cannot express are removed by the SDK's ``transform_schema`` and still
+  checked by the planner's Pydantic validation.
+- **No sampling parameters.** Claude Sonnet 5.5 and Haiku 5.5 reject a non-default
+  temperature, so none is sent; replay relies on the response cache, not determinism.
+- **Thinking** is off by default: Sonnet 5.5 turns it off with ``between_tools`` and Haiku 5.5
+  with ``disabled`` (per-model config). Opus 5.5 cannot turn it off, so it always runs
+  adaptive thinking (effort is the control). When thinking is on, only the fact and the
+  thinking token count are recorded; thinking blocks are never read, stored, logged or shown,
+  and never sent back: earlier assistant turns are replayed as text only, which the API's
+  history check allows (removing all thinking blocks keeps a conversation valid).
+- **Prompt caching:** one breakpoint on the static system block (instructions, units, field
+  glossary, output schemas) and, when the planner will extend the conversation in the same
+  decision, one on the latest message.
+- **No refusal fallback model.** Switching models mid-experiment would contaminate the model
+  comparison; a refusal is an invalid output (one retry, then the A+ fallback), recorded.
+
+Errors: transient failures (rate limits, overload, 5xx, timeouts, connection errors) that
+survive the SDK's own retries become ``LLMClientError`` (the planner's retry/fallback path,
+SPEC §8.2). Configuration, authentication, permission and billing errors raise
+``HostedBackendFatalError`` and stop the run: falling back to A+ on every call would silently
+corrupt the results.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any, cast
+
+import anthropic
+from anthropic.types import Message, MessageParam, TextBlockParam
+
+from agents.costs import CostMeter, price_usd, worst_case_usd
+from agents.llm_clients import LLMClientError, LLMRequest, LLMResponse, TokenUsage
+from simulation.config import HostedConfig, HostedModelConfig
+
+# HTTP statuses worth the planner's retry (after the SDK's own retries); others are fatal.
+_TRANSIENT_STATUS = frozenset({408, 409, 429})
+
+
+class HostedBackendFatalError(RuntimeError):
+    """A backend error that must stop the run (bad config, auth, permissions, billing)."""
+
+
+class AnthropicClient:
+    """``LLMClient`` for the Anthropic Messages API. Wrap in ``CachedClient`` for replay."""
+
+    def __init__(
+        self,
+        hosted: HostedConfig,
+        meter: CostMeter,
+        api_key: str,
+        http_client: anthropic.DefaultHttpxClient | None = None,
+    ) -> None:
+        self._hosted = hosted
+        self._meter = meter
+        # The key goes straight into the SDK client and is not kept on this object.
+        self._sdk = anthropic.Anthropic(
+            api_key=api_key,
+            timeout=hosted.timeout_s,
+            max_retries=hosted.sdk_max_retries,
+            http_client=http_client,
+        )
+
+    def __repr__(self) -> str:
+        return f"AnthropicClient(models={sorted(self._hosted.models)})"
+
+    @property
+    def meter(self) -> CostMeter:
+        return self._meter
+
+    def model_config(self, model: str) -> HostedModelConfig:
+        try:
+            return self._hosted.models[model]
+        except KeyError:
+            known = ", ".join(sorted(self._hosted.models))
+            raise HostedBackendFatalError(
+                f"model {model!r} has no price table in agent.yaml (known: {known})"
+            ) from None
+
+    def request_params(self, request: LLMRequest) -> dict[str, Any]:
+        """The Messages API parameters for ``request`` (exposed for tests and the probe)."""
+        cfg = self.model_config(request.model)
+        thinking = self._hosted.effective_thinking(request.model, request.thinking)
+        effort = request.effort or self._hosted.effort
+        system, turns = _split(request)
+        cache: dict[str, str] = {"type": "ephemeral", "ttl": self._hosted.cache_ttl}
+        system_blocks: list[TextBlockParam] = [
+            {"type": "text", "text": system, "cache_control": cache}  # type: ignore[typeddict-item]
+        ]
+        messages: list[MessageParam] = [
+            {"role": role, "content": [{"type": "text", "text": text}]} for role, text in turns
+        ]
+        if request.cache_conversation and messages:
+            last = cast(list[dict[str, Any]], messages[-1]["content"])
+            last[-1]["cache_control"] = cache
+        params: dict[str, Any] = {
+            "model": request.model,
+            "max_tokens": request.max_tokens,
+            "system": system_blocks,
+            "messages": messages,
+            "thinking": (
+                {"type": "adaptive"}
+                if thinking == "adaptive" or cfg.thinking_off is None
+                else {"type": cfg.thinking_off}
+            ),
+            "output_config": {"effort": effort},
+        }
+        if request.output_schema:
+            schema = anthropic.transform_schema(json.loads(request.output_schema))
+            params["output_config"]["format"] = {"type": "json_schema", "schema": schema}
+        return params
+
+    def complete(self, request: LLMRequest) -> LLMResponse:
+        cfg = self.model_config(request.model)
+        params = self.request_params(request)
+        prompt_chars = sum(len(m.content) for m in request.messages) + len(request.output_schema)
+        self._meter.check(
+            worst_case_usd(
+                cfg, prompt_chars, request.max_tokens, self._hosted.worst_case_chars_per_token
+            )
+        )
+        started = time.perf_counter()
+        try:
+            message = cast(Message, self._sdk.messages.create(**params))
+        except anthropic.APIConnectionError as exc:  # includes timeouts
+            raise LLMClientError(f"connection error ({type(exc).__name__})") from exc
+        except anthropic.APIStatusError as exc:
+            status = exc.status_code
+            if status in _TRANSIENT_STATUS or status >= 500:
+                raise LLMClientError(f"API error {type(exc).__name__} (HTTP {status})") from exc
+            raise HostedBackendFatalError(
+                f"API error {type(exc).__name__} (HTTP {status}, request {exc.request_id}): "
+                f"{exc.message}"
+            ) from exc
+        latency = time.perf_counter() - started
+        response = self._response(request, cfg, message, latency, params)
+        self._meter.record(request.model, response.billed_usd)
+        if message.stop_reason == "refusal":
+            details = message.stop_details
+            category = details.category if details is not None else None
+            raise LLMClientError(f"model declined the request (refusal: {category})", response)
+        if message.stop_reason in ("max_tokens", "model_context_window_exceeded"):
+            raise LLMClientError(f"reply cut off ({message.stop_reason})", response)
+        if message.stop_reason != "end_turn":
+            raise LLMClientError(f"unexpected stop reason {message.stop_reason}", response)
+        return response
+
+    def _response(
+        self,
+        request: LLMRequest,
+        cfg: HostedModelConfig,
+        message: Message,
+        latency_s: float,
+        params: dict[str, Any],
+    ) -> LLMResponse:
+        u = message.usage
+        writes = u.cache_creation_input_tokens or 0
+        if u.cache_creation is not None:
+            write_5m = u.cache_creation.ephemeral_5m_input_tokens
+            write_1h = u.cache_creation.ephemeral_1h_input_tokens
+        elif self._hosted.cache_ttl == "1h":
+            write_5m, write_1h = 0, writes
+        else:
+            write_5m, write_1h = writes, 0
+        reads = u.cache_read_input_tokens or 0
+        thinking_tokens = (
+            u.output_tokens_details.thinking_tokens if u.output_tokens_details is not None else 0
+        )
+        prompt_tokens = u.input_tokens + writes + reads
+        if prompt_tokens > cfg.max_prompt_tokens:
+            raise HostedBackendFatalError(
+                f"prompt of {prompt_tokens} tokens exceeds the priced range "
+                f"({cfg.max_prompt_tokens}) of {request.model}"
+            )
+        cost = price_usd(
+            cfg.prices_usd_per_mtok, u.input_tokens, write_5m, write_1h, reads, u.output_tokens
+        )
+        usage = TokenUsage(
+            input_tokens=u.input_tokens,
+            cache_write_tokens=writes,
+            cache_read_tokens=reads,
+            output_tokens=u.output_tokens,
+            thinking_tokens=thinking_tokens,
+            cost_usd=cost,
+        )
+        # Only text blocks are read. Thinking blocks are skipped unread (never stored).
+        text = "".join(b.text for b in message.content if b.type == "text")
+        return LLMResponse(
+            text=text,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=u.output_tokens,
+            tokens_estimated=False,
+            usage=usage,
+            served_model=message.model,
+            stop_reason=message.stop_reason,
+            thinking_on=params["thinking"]["type"] == "adaptive",
+            latency_s=latency_s,
+            request_id=message._request_id,  # pyright: ignore[reportPrivateUsage]  # public SDK field
+        )
+
+
+def _split(request: LLMRequest) -> tuple[str, list[tuple[Any, str]]]:
+    """The system text and the user/assistant turns (the API takes system separately)."""
+    if not request.messages or request.messages[0].role != "system":
+        raise ValueError("a hosted request starts with one system message")
+    turns = [(m.role, m.content) for m in request.messages[1:]]
+    if any(role == "system" for role, _ in turns):
+        raise ValueError("only the first message may be a system message")
+    return request.messages[0].content, turns

@@ -31,16 +31,18 @@ from typing import Literal, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from agents.baselines import make_a_plus
-from agents.llm_clients import ChatMessage, LLMClient, LLMClientError, LLMRequest
+from agents.llm_clients import ChatMessage, LLMClient, LLMClientError, LLMRequest, LLMResponse
 from agents.prompts import (
     ASK_B,
     ASK_CHOOSE,
     ASK_FINAL,
     ASK_PROPOSE,
     RETRY,
+    RETRY_TOO_LONG,
     SYSTEM_B,
     SYSTEM_D,
     context_message,
+    schema_json,
     section,
 )
 from agents.schemas import (
@@ -232,7 +234,8 @@ class LLMPlannerPolicy:
             ("list_actions", {}),
             ("get_history", {"days": self._llm.history_days}),
         ]
-        return [section(name, self._tool(run, name, args)) for name, args in calls]
+        digits = self._llm.prompt_significant_digits
+        return [section(name, self._tool(run, name, args), digits) for name, args in calls]
 
     def _tool(self, run: _Run, name: str, args: dict[str, object]) -> BaseModel:
         out = run.registry.call(name, args)
@@ -370,7 +373,8 @@ class LLMPlannerPolicy:
     ) -> str:
         ids = run.registry.simulated_ids() if ids is None else ids
         compare = self._tool(run, "compare_plans", {"plan_ids": ids})
-        return context_message([section("compare_plans", compare)], ask, output)
+        digits = self._llm.prompt_significant_digits
+        return context_message([section("compare_plans", compare, digits)], ask, output)
 
     def _commit(self, run: _Run, plan_id: str, rationale: str) -> Plan:
         out = run.registry.call("propose_commit", {"plan_id": plan_id, "rationale": rationale})
@@ -382,22 +386,50 @@ class LLMPlannerPolicy:
         assert run.registry.committed is not None
         return run.registry.committed
 
+    def _request(self, run: _Run, output: type[BaseModel]) -> LLMRequest:
+        """The request for the next reply. Hosted-only options (effort, thinking) are left
+        unset for the mock, so mock cache keys do not depend on hosted settings."""
+        llm = self._llm
+        hosted = llm.backend == "hosted"
+        thinking = llm.hosted.effective_thinking(llm.model) if hosted else None
+        step = output.__name__
+        return LLMRequest(
+            messages=tuple(run.messages),
+            schema_name=step,
+            model=llm.model,
+            temperature=llm.temperature,
+            max_tokens=llm.hosted.max_tokens(step, thinking) if thinking else llm.max_tokens,
+            output_schema=schema_json(output),
+            effort=llm.hosted.effort if hosted else None,
+            thinking=thinking,
+            # D's propose and choose replies are followed by another call that extends this
+            # conversation; caching it is configurable (off: never read back, see config).
+            cache_conversation=hosted
+            and llm.hosted.cache_conversation
+            and output in (ProposePlans, DChoice),
+        )
+
     def _ask(self, run: _Run, output: type[M], accept: Callable[[M], T]) -> T:
         """Ask for ``output``; on an invalid reply, retry with the error, then fall back."""
         llm = self._llm
         while True:
             if len(run.llm_calls) >= llm.max_llm_calls_per_decision:
                 raise _FallbackError("LLM call limit reached")
-            request = LLMRequest(
-                tuple(run.messages), output.__name__, llm.model, llm.temperature, llm.max_tokens
-            )
+            request = self._request(run, output)
             error: str | None = None
+            runaway = False
             result: T | None = None
             text = ""
+            billed: LLMResponse | None = None  # what to account tokens and cost from
             try:
                 response = self._client.complete(request)
+                billed = response
             except LLMClientError as exc:
                 response, error = None, f"backend error: {exc}"
+                billed = exc.response
+                if billed is not None and billed.stop_reason == "max_tokens":
+                    runaway = True
+                    error = f"cut off at {request.max_tokens} tokens"
             if response is not None:
                 text = response.text
                 run.messages.append(ChatMessage("assistant", text))
@@ -406,28 +438,55 @@ class LLMPlannerPolicy:
                     result = accept(parsed)
                 except ValidationError as exc:
                     error = _validation_message(exc)
+                    runaway = _rationale_too_long(exc)
                 except InvalidOutputError as exc:
                     error = str(exc)
-            run.llm_calls.append(
-                LLMCallRecord(
-                    stage=output.__name__,
-                    schema_name=output.__name__,
-                    prompt_hash=request.prompt_hash(),
-                    response_hash=_text_hash(text),
-                    prompt_tokens=response.prompt_tokens if response else 0,
-                    completion_tokens=response.completion_tokens if response else 0,
-                    tokens_estimated=response.tokens_estimated if response else True,
-                    cached=response.cached if response else False,
-                    valid=error is None,
-                    error=error,
-                )
-            )
+            record = _call_record(output.__name__, request, billed, text, error)
+            run.llm_calls.append(record.model_copy(update={"runaway": runaway}))
             if error is None:
                 return result  # type: ignore[return-value]  # set whenever error is None
             if run.retries >= llm.max_retries:
                 raise _FallbackError(f"invalid output after {run.retries} retries: {error}")
             run.retries += 1
-            run.messages.append(ChatMessage("user", RETRY.format(error=error)))
+            note = RETRY_TOO_LONG if runaway else RETRY
+            run.messages.append(ChatMessage("user", note.format(error=error)))
+
+
+def _call_record(
+    stage: str, request: LLMRequest, billed: LLMResponse | None, text: str, error: str | None
+) -> LLMCallRecord:
+    """One LLM call's record. ``billed`` is the response the tokens were spent on (also set
+    for a refusal or a truncated reply, which the planner treats as invalid)."""
+    usage = billed.usage if billed is not None else None
+    return LLMCallRecord(
+        stage=stage,
+        schema_name=stage,
+        prompt_hash=request.prompt_hash(),
+        response_hash=_text_hash(text),
+        prompt_tokens=billed.prompt_tokens if billed else 0,
+        completion_tokens=billed.completion_tokens if billed else 0,
+        tokens_estimated=billed.tokens_estimated if billed else True,
+        cached=billed.cached if billed else False,
+        valid=error is None,
+        error=error,
+        input_tokens=usage.input_tokens if usage else 0,
+        cache_write_tokens=usage.cache_write_tokens if usage else 0,
+        cache_read_tokens=usage.cache_read_tokens if usage else 0,
+        thinking_on=billed.thinking_on if billed else False,
+        thinking_tokens=usage.thinking_tokens if usage else 0,
+        cost_usd=billed.billed_usd if billed else 0.0,
+        latency_s=None if billed is None or billed.cached else billed.latency_s,
+        served_model=billed.served_model if billed else None,
+        stop_reason=billed.stop_reason if billed else None,
+        request_id=None if billed is None or billed.cached else billed.request_id,
+    )
+
+
+def _rationale_too_long(exc: ValidationError) -> bool:
+    return any(
+        e["type"] == "string_too_long" and e["loc"] and e["loc"][-1] == "rationale"
+        for e in exc.errors()
+    )
 
 
 def _validation_message(exc: ValidationError) -> str:
