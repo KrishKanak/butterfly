@@ -120,9 +120,11 @@ def plan_from_id(plan_id: str, library: PlanLibraryConfig) -> Plan:
         if not matches:
             raise ValueError(f"unknown import in plan id {plan_id!r}")
         option = matches[0]
-    plan = plan_from_spec(
-        PlanSpec(restriction=int(parts[0][1:]), repair=repair, import_option=option), library
+    # model_validate checks the level is 0-3 (a ValidationError is a ValueError).
+    spec = PlanSpec.model_validate(
+        {"restriction": int(parts[0][1:]), "repair": repair, "import_option": option}
     )
+    plan = plan_from_spec(spec, library)
     if plan.plan_id != plan_id:
         raise ValueError(f"non-canonical plan id {plan_id!r}")
     return plan

@@ -309,12 +309,84 @@ class StaticRuleConfig(StrictModel):
     emergency_repair: bool
 
 
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+
+
+class TokenPrices(StrictModel):
+    """Published per-model prices in $ per million tokens (SPEC.md v0.3.2 §9.5)."""
+
+    input: float = Field(ge=0)
+    cache_write_5m: float = Field(ge=0)
+    cache_write_1h: float = Field(ge=0)
+    cache_read: float = Field(ge=0)
+    output: float = Field(ge=0)
+
+
+class HostedModelConfig(StrictModel):
+    # How this model turns thinking off: "between_tools" (Sonnet 5.5, which rejects
+    # "disabled") or "disabled" (Haiku 5.5); both only at effort <= high. null: the model
+    # cannot turn thinking off (Opus 5.5 rejects both), so it always runs adaptive thinking.
+    thinking_off: Literal["between_tools", "disabled"] | None
+    prices_usd_per_mtok: TokenPrices
+    # Prices hold only for prompts up to this length; longer prompts are refused rather than
+    # mispriced (tokens; Haiku 5.5 charges more above 100,000).
+    max_prompt_tokens: int = Field(ge=1)
+
+
+class HostedConfig(StrictModel):
+    """Anthropic API backend (SPEC.md v0.3.2 §8.4)."""
+
+    api_key_env: str = Field(min_length=1)
+    env_file: str = Field(min_length=1)
+    pricing_source: str = Field(min_length=1)
+    pricing_checked: str = Field(min_length=1)
+    thinking: Literal["off", "adaptive"]
+    effort: Effort
+    # Reply token limit per step (output schema name), with thinking off. With thinking on,
+    # thinking counts toward max_tokens, so the request adds thinking_allowance_tokens.
+    max_tokens_by_step: dict[str, int] = Field(min_length=1)
+    thinking_allowance_tokens: int = Field(ge=0)
+    cache_ttl: Literal["5m", "1h"]
+    cache_conversation: bool
+    timeout_s: float = Field(gt=0)
+    sdk_max_retries: int = Field(ge=0)
+    cost_cap_usd: float = Field(gt=0)
+    worst_case_chars_per_token: float = Field(gt=0)
+    models: dict[str, HostedModelConfig] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _thinking_effort(self) -> Self:
+        if self.thinking == "off" and self.effort in ("xhigh", "max"):
+            raise ValueError("thinking off is accepted only at effort low, medium or high")
+        return self
+
+    def effective_thinking(
+        self, model: str, requested: Literal["off", "adaptive"] | None = None
+    ) -> Literal["off", "adaptive"]:
+        """The thinking mode ``model`` actually runs: the requested (or configured) mode,
+        except that a model that cannot turn thinking off always runs adaptive."""
+        mode = requested or self.thinking
+        if mode == "off" and self.models[model].thinking_off is None:
+            return "adaptive"
+        return mode
+
+    def max_tokens(self, step: str, thinking: Literal["off", "adaptive"]) -> int:
+        """Output token limit of a request: the step's reply limit, plus the thinking
+        allowance when thinking is on. Unknown steps are a config error."""
+        try:
+            reply = self.max_tokens_by_step[step]
+        except KeyError:
+            raise ValueError(f"no max_tokens_by_step entry for step {step!r}") from None
+        return reply + (self.thinking_allowance_tokens if thinking == "adaptive" else 0)
+
+
 class LLMConfig(StrictModel):
     backend: Literal["mock", "local", "hosted"]
     model: str = Field(min_length=1)
-    temperature: float = Field(ge=0, le=2)
+    temperature: float = Field(ge=0, le=2)  # mock only: the hosted models reject sampling params
     max_tokens: int = Field(ge=1)
     prompt_version: str = Field(min_length=1)
+    prompt_significant_digits: int = Field(ge=2, le=17)
     max_retries: int = Field(ge=0)
     max_llm_calls_per_decision: int = Field(ge=1)
     max_tool_calls_per_decision: int = Field(ge=1)
@@ -326,6 +398,7 @@ class LLMConfig(StrictModel):
     compare_score_decimals: int = Field(ge=0)
     compare_ml_decimals: int = Field(ge=0)
     cache_path: str
+    hosted: HostedConfig
 
     @model_validator(mode="after")
     def _ranges(self) -> Self:
@@ -404,9 +477,24 @@ class GateConfig(StrictModel):
         return self
 
 
+class GridConfig(StrictModel):
+    mismatch_levels: tuple[str, ...] = Field(min_length=1)
+    primary_mismatch: str
+    primary_model: str = Field(min_length=1)
+    secondary_model: str = Field(min_length=1)
+    secondary_seeds_per_family: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _primary_in_levels(self) -> Self:
+        if self.primary_mismatch not in self.mismatch_levels:
+            raise ValueError("primary_mismatch must be one of mismatch_levels")
+        return self
+
+
 class ExperimentsConfig(StrictModel):
     seeds: SeedsConfig
     gate_mismatch_level: str
+    grid: GridConfig
     objective: ObjectiveConfig
     gate: GateConfig
 

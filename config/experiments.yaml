@@ -6,6 +6,13 @@ seeds:
   test_per_family: 30                   # count
 
 gate_mismatch_level: moderate
+# Experiment grid (SPEC.md v0.3.2 §9.1, §9.4). Used for runs and for cost/runtime projections.
+grid:
+  mismatch_levels: [none, moderate, severe]
+  primary_mismatch: moderate          # §9.1: D vs C, all families, test seeds
+  primary_model: claude-sonnet-5-5    # §9.1 (v0.3.2)
+  secondary_model: claude-haiku-5-5   # §9.4 secondary arm: B and D, primary mismatch
+  secondary_seeds_per_family: 20      # count of test seeds per family in the secondary arm
 
 # SPEC.md §9.2 objective (lower is better), v0.3. Each term is divided by a fixed physical
 # scale derived from config (see counterfactual/evaluate.py:physical_scales):

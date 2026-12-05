@@ -2,12 +2,36 @@
 
 > What if an AI agent could test possible futures before making a decision?
 
-**Status:** Project specification · v0.3.1 (supersedes v0.3)
+**Status:** Project specification · v0.3.2 (supersedes v0.3.1)
 **Scope of this version:** v1 = a complete, evaluated, publicly demoable system. Anything marked **v2** is a stretch goal and must not start until v1 is finished.
 
 ---
 
 ## 0. Changelog
+
+### v0.3.2 (Phase 3b: hosted model as the primary LLM; approved by the project owner)
+
+The primary comparison (§9.1: D vs C, moderate mismatch, all four families, held-out test seeds, 100-rollout budget, paired by seed) is **unchanged except for the model**: D now runs on a hosted Claude model instead of a local model. **Primary model to be fixed after the pilot, before any test-seed run**; fixed after the pilot: **`claude-sonnet-5-5` with thinking off** (dev-seed validity and fallback rate; see the row below).
+
+| Change | Reason | Where |
+|---|---|---|
+| **Hosted models: `claude-sonnet-5-5`** (provisional primary), **`claude-opus-5-5`** and **`claude-haiku-5-5`** (Anthropic API), all in the probe and the pilot. **Primary model to be fixed after the pilot, before any test-seed run.** Haiku is a secondary arm (B and D, moderate mismatch). A local open-weights model is optional and later | Owner decision: a paid hosted API as the main model; Opus added as a third candidate | §2, §8.4, §9.1, §9.4 |
+| **Opus 5.5 always thinks:** it rejects both thinking-off forms, so it runs adaptive thinking (effort `medium`) with the larger thinking-plus-reply token budget; its thinking content is never stored, logged or shown, only on/off and token count. Its B/D results are therefore not thinking-off results like Sonnet's and Haiku's | API constraint | §8.4 |
+| **New dependency: the official `anthropic` Python SDK** (≥ 2.17, < 3), in an optional `hosted` extra and in `dev` (the client's fake-transport tests build a real SDK client). Replaces the "OpenAI-compatible client" in §8.4 and §11 | Official client for the chosen API; no OpenAI-compatible shim | §8.4, §11 |
+| **Structured outputs** (`output_config.format`, JSON schema) make every reply schema-valid; forced tool use is not available on Claude Sonnet 5.5. The planner still validates every reply in code. Plan `restriction` is an enum (0–3) so the API enforces it | Reliable JSON on both models | §8.2, §8.4 |
+| **No temperature.** Claude Sonnet 5.5 and Haiku 5.5 reject non-default sampling parameters, so none is sent; hosted replies are not deterministic, and replay relies on the response cache | Owner asked for temperature 0, which the API does not accept on these models | §8.4 |
+| **Thinking off by default** (Sonnet 5.5: `between_tools`; Haiku 5.5: `disabled`); effort set explicitly in config (`medium`). If thinking is ever enabled, thinking content is never stored, logged or shown: only that it was on and its token count | Cost, latency and the no-private-reasoning rule | §8.2, §8.4 |
+| **No refusal fallback model.** A refusal is an invalid output (one retry, then A+), recorded with its stop reason | A silent model switch would contaminate the model comparison | §8.2 |
+| **Prompt layout for caching** (prompt version `3b-1`): one static system message per variant (instructions, units, a glossary of tool-output fields, reply schemas) with a cache breakpoint; the changing content follows. D's propose and choose calls also cache the conversation so far | Prompt-cache reuse within and across decisions | §8.2, §8.4 |
+| **Cost controls:** prices live in config with their source and date; every billed call is priced from the API's real token counts (input, cache writes, cache reads, output, thinking); every hosted run prints a token and cost estimate first and needs explicit confirmation; a **hard cost cap per run ID** (default $5, across resumes) stops the run cleanly before any call that could cross it; runs are resumable and earlier calls replay from the response cache at no cost. Result files record model (requested and served), SDK and API versions, prices, real tokens and cost | Spend must be bounded and traceable | §9.5 |
+| **Phase 3 runtime gate also measures cost:** dollars per episode next to calls per episode and seconds per call | Cost, not only runtime, now decides the grid's feasibility | §13 |
+| **Runaway guards (prompt version `3b-2`), approved after the probe:** per-step reply token limits (thinking off: propose 1,024; choose, final commit and B commit 512), plus a 2,048-token thinking allowance when thinking is on (so Opus propose = 3,072); `rationale` is the last field of every reply schema and is limited to 300 characters ("one or two sentences, under 300 characters"); schema field order is no longer sorted. A reply cut off at the limit or with a longer rationale is a **runaway**: invalid, one retry with a "reply was too long" note, then A+. Runaways are counted per call and reported per arm and step | Probe: replies ran away inside `rationale` to the token limit (Opus 2/2, Sonnet 1/2 choose calls); the API does not enforce `maxLength` | §8.2, §8.4 |
+| **Conversation cache breakpoint off** (`cache_conversation: false`); the static system block keeps its breakpoint | Probe: cached prefixes do not carry across reply schemas, so the conversation write (1.25× input price) was never read | §8.4 |
+| **Primary configuration fixed: `claude-sonnet-5-5`, thinking off** (effort medium). Pilot (results/hosted/pilot-3b): 100% valid, 0 runaways, 0 retries, 0 fallbacks over 24 episodes' worth of calls; Sonnet adaptive thinking: 4 runaways on B, ~134 thinking tokens per B episode and none on D, otherwise the same cost and behaviour. Haiku stays the secondary arm; Opus out of experiments for now | Owner decision after the pilot | §9.1 |
+| **Pilot arms:** Haiku (thinking off), Sonnet (thinking off), Sonnet (adaptive thinking); B and D, 4 families, dev seed 0, moderate mismatch; one $20 cap for the run. **Opus 5.5 stays in config but out of the pilot and experiments for now** (estimated ~$18 for its 8 pilot episodes) | Owner decision | §9.5 |
+| **Compact prompts (prompt version `3b-3`):** tool outputs shown to the LLM have floats rounded to 4 significant digits (`llm.prompt_significant_digits`), lists of records as column tables (`{"columns", "rows"}`, cells keep nulls), and null fields omitted outside tables; the system block keeps the field glossary and all 12 forecast weeks but no longer repeats the reply schemas (each request carries its schema as the structured-output format). Tool outputs themselves (registry, MCP) are unchanged: only the prompt rendering is compact | Probe on dev seed 0: mean prompt 7,463 → 4,616 tokens; Sonnet $/call 0.0148 → 0.0080; 100% valid on Sonnet and Haiku | §8.2, §8.4 |
+| **Pilot finding (not a bug), pipe_failure dev seed 0:** Sonnet D held restriction 0 and started the emergency repair at the failure replan (day 22: offered, proposed, ranked first, committed), but lost ~104 ML of essential demand over days 21–35, while C had ordered a 300 ML import on day 14 that bypasses the damaged network. The planning model reconstructs an observed failure from the midpoints of the public hazard ranges (capacity × 0.475, leakage + 0.13; true values this episode 0.431 and + 0.175, plus a lower believed base leakage), which leaves believed net delivery (48.3 ML/day) just above essential demand (47.6) while the true value is 39.1; so every simulated plan showed zero essential shortfall and imports looked like pure cost. This is the designed model mismatch (§6.3). Possible later improvement (not adopted; it would change C, C* and D alike): estimate failure severity from the observed post-failure delivery | Recorded for interpretation of Phase 4 results | §6.3 |
+| **Not built: local model client (Ollama).** Postponed; may return as an optional small local comparison | Owner decision | §8.4, §11 |
 
 ### v0.3.1 (Phase 3a: tools, planner loop, decision gate; approved by the project owner)
 
@@ -81,7 +105,7 @@ Under a matched rollout budget and moderate model mismatch, does an LLM planner 
 
 **Secondary:**
 1. Does simulation access improve an LLM planner over the same LLM without it (D vs B)?
-2. Does a small local model with simulation match or beat a frontier hosted model without simulation?
+2. Does a smaller, cheaper model with simulation (Claude Haiku 5.5, D) match or beat the primary model without simulation (Claude Sonnet 5.5, B)? (v0.3.2; a small local model is an optional later comparison.)
 3. How does performance degrade as model mismatch grows (none → moderate → severe), and which variants degrade most gracefully?
 4. Does exploring more futures (rollout budget sweep) justify the extra computation?
 
@@ -277,9 +301,12 @@ Explicit bounded, **staged** loop: code calls the tools, the LLM only chooses (f
 
 ### 8.4 Model clients
 
-- One OpenAI-compatible client interface, with three backends: **mock** (deterministic, for tests), **local** (open-weights model via Ollama or similar), **hosted** (one frontier API model).
-- Exact model names and versions are chosen at the start of Phase 3 and recorded in `config/agent.yaml` and every result file.
-- All LLM responses are cached by (prompt hash, model, params) for replay. Live hosted responses are not guaranteed deterministic.
+- One `LLMClient` interface (`agents/llm_clients.py`) with backends: **mock** (deterministic, for tests and smoke runs; the default) and **hosted**: the Anthropic API through the official `anthropic` Python SDK (`agents/anthropic_client.py`). A **local** open-weights backend is optional and later (v0.3.2).
+- Models (v0.3.2): **`claude-sonnet-5-5` with thinking off** (primary, fixed after the Phase 3b pilot) and **`claude-haiku-5-5`** (secondary arm). `claude-opus-5-5` stays in config but out of experiments for now (it cannot turn thinking off and always runs adaptive thinking). Model ids, prices (with source and date), effort and thinking settings live in `config/agent.yaml`; every result file records the requested and served model, the SDK and API versions, prices, real token counts and computed cost.
+- Hosted requests use structured outputs (JSON schema) for every reply, no sampling parameters (these models reject them), thinking off by default (Sonnet 5.5: `between_tools`; Haiku 5.5: `disabled`), an explicit effort level, and prompt caching on the static system block (plus the conversation so far when D will extend it). No server-side refusal fallback. Thinking content, if thinking is enabled, is never stored, logged or shown; only that it was on and its token count.
+- Transient API errors that survive the SDK's retries count as backend errors (retry, then A+ fallback, §8.2); configuration, authentication, permission and billing errors stop the run.
+- The API key comes from `ANTHROPIC_API_KEY` in the environment or the git-ignored `.env` (`.env.example` lists it without a value); it is never printed, logged or written.
+- All LLM responses are cached by (prompt hash, model, params) for replay. Live hosted responses are not deterministic.
 
 ### 8.5 Observability
 
@@ -292,7 +319,7 @@ Explicit bounded, **staged** loop: code calls the tools, the LLM only chooses (f
 ### 9.1 Pre-registered primary analysis
 
 - **Comparison:** Variant D vs Variant C.
-- **Condition:** moderate mismatch, all four scenario families, held-out test seeds, 100-rollout budget per decision, local model.
+- **Condition:** moderate mismatch, all four scenario families, held-out test seeds, 100-rollout budget per decision, model **`claude-sonnet-5-5` with thinking off** (v0.3.2; was "local model"). Fixed after the Phase 3b pilot (dev seed 0): 228/228 valid replies, no runaways, retries or fallbacks; adaptive thinking barely thought at effort medium (134 tokens per B episode, none on D) and had 4 runaways.
 - **Metric:** episode objective score (§9.2), paired by seed.
 - **Report:** mean paired difference with 95% bootstrap confidence interval, and win/tie/loss counts.
 - Everything else is secondary or exploratory and labelled as such.
@@ -331,16 +358,18 @@ Report LLM calls, tokens, wall-clock time and fallback rate (per variant and per
 - Scenario families: drought, demand surge, pipe failure, combined.
 - Mismatch levels: none, moderate, severe.
 - Seeds: 10 development seeds per family for tuning; **30 held-out test seeds** per family × mismatch level for reporting. Never tune on test seeds.
-- Multi-model sub-study: B and D with the hosted model on moderate mismatch, 20 seeds per family.
+- Main grid model: the primary model (§9.1: `claude-sonnet-5-5`, thinking off) (v0.3.2).
+- Secondary model arm: B and D with `claude-haiku-5-5` on moderate mismatch, 20 seeds per family (v0.3.2; was "the hosted model"). A small local model is optional and later.
 - Budget sweep (exploratory): D and C at 25 / 50 / 100 / 200 rollouts, moderate mismatch, 10 seeds per family.
 
 ### 9.5 Compute and cost estimate
 
-- ~13 decisions per episode × ~5 LLM calls per decision ≈ **65 calls/episode**.
-- Main grid, local model: 2 LLM variants × 4 families × 3 levels × 30 seeds = 720 episodes ≈ **47k calls**. At ~3 s/call ≈ 40 hours of runtime. Measure real latency in Phase 3 and reduce seeds if needed.
-- Hosted sub-study: 160 episodes ≈ **10k calls**. Estimate cost from measured tokens before running.
+- ~13 decisions per episode × ~5 LLM calls per decision ≈ **65 calls/episode** (planning upper bound; the staged loop makes about 1 call per decision for B and 3 for D).
+- Main grid (primary model `claude-sonnet-5-5`, thinking off): 2 LLM variants × 4 families × 3 levels × 30 seeds = 720 episodes; primary analysis alone: D × 4 families × 30 seeds = 120 episodes. Secondary Haiku arm: 160 episodes.
+- **Cost model (v0.3.2):** cost per call = Σ tokens × published price per token type (uncached input, 5-minute and 1-hour cache writes, cache reads, output including thinking), from the API's reported usage and the prices in `config/agent.yaml` (with source and date). Projections use measured per-episode cost and runtime from the Phase 3b pilot (dev seeds only), not assumptions.
+- **Cost controls (v0.3.2):** every hosted run prints a token and cost estimate before any call and runs only with explicit confirmation; a **hard cost cap per run ID** (config, default $5, counted across resumes) stops the run cleanly, before any call whose worst-case cost could cross it; the unfinished episode is discarded and a resume (with a higher cap) re-runs it, replaying its earlier calls from the response cache at no cost. Every result file records model, real tokens and computed cost.
 - Simulation cost is negligible (§6).
-- **No full experiment is launched without approval.** Provide the command, estimated runtime and estimated cost first.
+- **No full experiment is launched without approval.** Provide the command, number of episodes, estimated LLM calls, runtime and cost first.
 
 ### 9.6 Reporting
 
@@ -372,9 +401,10 @@ Always visually distinguish **actual simulated history** from **hypothetical bra
 |---|---|
 | Simulation | Python 3.11+, dataclasses, NumPy |
 | Validation & config | Pydantic v2, YAML |
-| Agent | OpenAI-compatible client; explicit bounded tool loop |
+| Agent | Explicit bounded, staged tool loop; `LLMClient` interface |
+| Hosted LLM | Official `anthropic` Python SDK (Claude Sonnet 5.5 thinking off primary, Haiku 5.5 secondary; Opus 5.5 configured, unused) (v0.3.2) |
 | Tool protocol | Official MCP Python SDK |
-| Local LLM | Ollama (or any OpenAI-compatible local server) |
+| Local LLM | Optional, later (e.g. Ollama) (v0.3.2) |
 | Observability | OpenTelemetry SDK, GenAI semantic conventions, OTLP/JSONL export |
 | Persistence | JSONL; SQLite only if needed |
 | Evaluation | pandas, SciPy (bootstrap), matplotlib |
@@ -383,7 +413,7 @@ Always visually distinguish **actual simulated history** from **hypothetical bra
 | Frontend | React, TypeScript, Vite, a charting library (e.g., Recharts or visx) |
 | Deployment | Static hosting (e.g., GitHub Pages) |
 
-CPU-only, open-source dependencies. The mock client and fallback let the whole system run offline at no cost.
+CPU-only, open-source dependencies. The mock client and fallback let the whole system run offline at no cost; only hosted runs need the API and cost money.
 
 ## 12. Repository structure
 
@@ -394,6 +424,7 @@ butterfly/
   simulation/        state.py  engine.py  actions.py  scenarios.py  forecast.py  mismatch.py  gate.py
   counterfactual/    snapshots.py  branches.py  evaluate.py
   agents/            tools.py  planner.py  schemas.py  prompts.py  baselines.py  search.py  llm_clients.py
+                     anthropic_client.py  costs.py  env.py          # hosted backend (v0.3.2)
   mcp_server/        server.py
   telemetry/         tracing.py
   experiments/       run.py  analyze.py
@@ -420,7 +451,7 @@ One phase per Claude Code session (or several sessions). Do not start the next p
 
 **Go/no-go gates**
 - **End of Phase 2 — decision relevance (v0.3 targets, development seeds only, per family):** the no-change policy has essential shortfall or ≥ 1 severe day in ≥ 60% of seeds; C* reduces mean essential shortfall by ≥ 70% vs no-change (the binary no-shortfall rate is also reported); the median best–worst plan spread within a decision is reported; C* selects different best plans across seeds and across families, counted over all decisions; the best family-blind fixed policy (one plan re-issued at every decision, selected on dev seeds 0–4 by mean A-normalized score across families) is compared with C* on dev seeds 5–9 (target: C* better by ≥ 10% in 3 of 4 families) — **reported as a finding, not gating** (owner decision at the end of Phase 2; outcome: a family-blind static rule (r3 + emergency repair on failure) outperforms C* out of sample; search over the plan library overspends on repairs/imports under the 90-day objective); C beats A on average (reported). Gate output reports day-90 storage per variant, raw terms, normalized scores and C* decision time. If the gate fails, propose a retune and apply it only with approval.
-- **End of Phase 3 — runtime:** measured calls/episode and seconds/call must make the Phase 4 grid feasible; otherwise reduce seeds and record the change before running.
+- **End of Phase 3 — runtime and cost:** measured calls/episode, seconds/call and dollars/episode (v0.3.2) must make the Phase 4 grid feasible; otherwise reduce seeds and record the change before running.
 
 **v2 extensions (after v1 is published)**
 - 3D city view (~2 weeks).

@@ -1,10 +1,11 @@
-"""LLM client interface, mock backends and the response cache (SPEC.md §8.4).
+"""LLM client interface, mock backends and the response cache (SPEC.md v0.3.2 §8.4).
 
-Phase 3a ships only mock backends; tests never touch a network. The interface is the
-OpenAI-compatible chat shape so a free local server (Phase 3b) can implement it.
+Backends: the deterministic mocks here (tests, smoke runs) and the Anthropic API client in
+``agents.anthropic_client``. Tests never touch a network.
 
 Every response is cached by (prompt hash, model, params): the prompt hash covers the
-messages and the requested output schema; params are temperature and max_tokens.
+messages, the output schema name and its JSON schema; params are temperature, max_tokens,
+effort and thinking mode.
 """
 
 from __future__ import annotations
@@ -14,9 +15,11 @@ import json
 import math
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
+
+from agents.prompts import expand
 
 Role = Literal["system", "user", "assistant"]
 CHARS_PER_TOKEN = 4  # rough estimate used only when a backend reports no token counts
@@ -28,26 +31,59 @@ class ChatMessage:
     content: str
 
 
+ThinkingMode = Literal["off", "adaptive"]
+
+
 @dataclass(frozen=True, slots=True)
 class LLMRequest:
     messages: tuple[ChatMessage, ...]
     schema_name: str  # name of the output model the planner expects
     model: str
-    temperature: float
+    temperature: float  # used by the mock only; hosted models reject sampling params
     max_tokens: int
+    # JSON schema of the output model (canonical JSON). Hosted backends enforce it with
+    # structured outputs; the planner validates every reply with the Pydantic model anyway.
+    output_schema: str = ""
+    effort: str | None = None  # hosted only: low | medium | high | xhigh | max
+    thinking: ThinkingMode | None = None  # hosted only
+    # Hosted only: also cache the conversation so far, because the planner will make another
+    # call in this decision that extends it (D's propose and choose steps).
+    cache_conversation: bool = False
 
     def prompt_hash(self) -> str:
         payload = {
             "messages": [[m.role, m.content] for m in self.messages],
             "schema": self.schema_name,
+            "output_schema": self.output_schema,
         }
         return _sha(payload)
 
     def params(self) -> dict[str, Any]:
-        return {"temperature": self.temperature, "max_tokens": self.max_tokens}
+        return {
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "effort": self.effort,
+            "thinking": self.thinking,
+        }
 
     def cache_key(self) -> str:
         return _sha({"prompt": self.prompt_hash(), "model": self.model, "params": self.params()})
+
+
+@dataclass(frozen=True, slots=True)
+class TokenUsage:
+    """Real token counts reported by a hosted backend, and the cost they were billed."""
+
+    input_tokens: int  # uncached prompt tokens
+    cache_write_tokens: int
+    cache_read_tokens: int
+    output_tokens: int  # includes thinking tokens
+    thinking_tokens: int
+    cost_usd: float
+
+    @property
+    def prompt_tokens(self) -> int:
+        return self.input_tokens + self.cache_write_tokens + self.cache_read_tokens
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,10 +93,29 @@ class LLMResponse:
     completion_tokens: int
     tokens_estimated: bool
     cached: bool = False
+    usage: TokenUsage | None = None  # hosted backends only
+    served_model: str | None = None  # model id the backend reports having used
+    stop_reason: str | None = None
+    thinking_on: bool = False
+    latency_s: float | None = None  # wall time of the backend call (None if served from cache)
+    request_id: str | None = None
+
+    @property
+    def billed_usd(self) -> float:
+        """Cost charged by this call (0 when served from the response cache)."""
+        return 0.0 if self.cached or self.usage is None else self.usage.cost_usd
 
 
 class LLMClientError(RuntimeError):
-    """A backend failure the planner treats like an invalid output (retry, then fallback)."""
+    """A backend failure the planner treats like an invalid output (retry, then fallback).
+
+    ``response`` carries the token usage when the call was billed but its reply is unusable
+    (a refusal or a truncated reply), so the decision record still accounts for the tokens.
+    """
+
+    def __init__(self, message: str, response: LLMResponse | None = None) -> None:
+        super().__init__(message)
+        self.response = response
 
 
 class LLMClient(Protocol):
@@ -100,7 +155,9 @@ class ResponseCache:
         return self._entries.get(key)
 
     def put(self, key: str, request: LLMRequest, response: LLMResponse) -> None:
-        entry = {
+        """Store a response. Only the reply text and counts are kept: no prompt text, no
+        thinking content (hosted clients never return it), no request headers."""
+        entry: dict[str, Any] = {
             "key": key,
             "prompt_hash": request.prompt_hash(),
             "model": request.model,
@@ -109,6 +166,10 @@ class ResponseCache:
             "prompt_tokens": response.prompt_tokens,
             "completion_tokens": response.completion_tokens,
             "tokens_estimated": response.tokens_estimated,
+            "usage": None if response.usage is None else asdict(response.usage),
+            "served_model": response.served_model,
+            "stop_reason": response.stop_reason,
+            "thinking_on": response.thinking_on,
         }
         self._entries[key] = entry
         if self._path is not None:
@@ -131,12 +192,17 @@ class CachedClient:
         key = request.cache_key()
         hit = self.cache.get(key)
         if hit is not None:
+            usage = hit.get("usage")
             return LLMResponse(
                 hit["text"],
                 hit["prompt_tokens"],
                 hit["completion_tokens"],
                 hit["tokens_estimated"],
                 cached=True,
+                usage=None if usage is None else TokenUsage(**usage),
+                served_model=hit.get("served_model"),
+                stop_reason=hit.get("stop_reason"),
+                thinking_on=bool(hit.get("thinking_on", False)),
             )
         response = self.inner.complete(request)
         self.cache.put(key, request, response)
@@ -170,11 +236,12 @@ _SECTION = re.compile(r"^## (\w+)\n```json\n(.*?)\n```", re.MULTILINE | re.DOTAL
 
 
 def prompt_sections(messages: Sequence[ChatMessage]) -> dict[str, Any]:
-    """The latest JSON tool output of each name in the conversation (``## name`` blocks)."""
+    """The latest JSON tool output of each name in the conversation (``## name`` blocks),
+    with column tables expanded back into lists of records."""
     out: dict[str, Any] = {}
     for m in messages:
         for name, body in _SECTION.findall(m.content):
-            out[name] = json.loads(body)
+            out[name] = expand(json.loads(body))
     return out
 
 
