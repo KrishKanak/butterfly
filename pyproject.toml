@@ -52,7 +52,7 @@ extend-exclude = [".venv"]
 select = ["E", "F", "I", "B", "UP", "SIM", "NPY", "RUF"]
 
 [tool.pyright]
-include = ["simulation", "counterfactual", "agents", "mcp_server", "telemetry", "experiments", "benchmarks", "scripts", "tests"]
+include = ["simulation", "counterfactual", "agents", "mcp_server", "telemetry", "experiments", "exploratory", "benchmarks", "scripts", "tests"]
 exclude = [".venv"]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"

@@ -32,6 +32,10 @@ python -m experiments.run --run-id <id> --variants B D --arms claude-sonnet-5-5 
     --estimate-from results/hosted/pilot-3b3/episodes.jsonl --cost-cap 3   # prints the estimate; add --yes to run
 python -m experiments.analysis results/experiments/<id>/episodes.jsonl --name <id> --seeds dev:1-2 \
     --arm claude-sonnet-5-5   # D vs C (dev seeds are labelled "not results"; test seeds need approval)
+# EXPLORATORY (not pre-registered; hypotheses, not results): $0 cache-only replay, exact-match checked
+python -m exploratory.replay --run-id <id> --families drought --variants A+ C D --out results/exploratory/<id>.json  # add --allow-test-seeds only with owner approval
+python -m exploratory.findings --rows results/exploratory/<id>.json \
+    --episodes results/experiments/<id>/episodes.jsonl --analysis results/analysis/<name>.json
 ```
 
 Layout: `config/` (YAML, units in comments) · `simulation/` (engine, actions, scenarios,
@@ -40,7 +44,8 @@ forecast, mismatch, observation, rollout, runner) · `agents/baselines.py` (Vari
 `agents/llm_clients.py`, `agents/anthropic_client.py`, `agents/costs.py` (LLM backends) ·
 `agents/context.py` (per-decision registry builder shared by the planner and MCP) ·
 `mcp_server/` (stdio MCP server and session) · `telemetry/tracing.py` (OpenTelemetry spans) ·
-`tests/unit`, `tests/property`, `tests/integration`.
+`experiments/` (harness, pre-registered analysis) · `exploratory/` (post-hoc analyses, labelled
+exploratory) · `tests/unit`, `tests/property`, `tests/integration`.
 
 To connect an MCP host (e.g. a desktop AI assistant), register the command
 `<repo>/.venv/bin/python -m mcp_server --family drought --seed 0` with the repository as its
