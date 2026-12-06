@@ -14,7 +14,7 @@ import numpy as np
 from agents.anthropic_client import AnthropicClient
 from agents.costs import CostMeter
 from agents.env import MissingAPIKeyError, read_api_key
-from simulation.config import CONFIG_DIR, AgentConfig, config_hash
+from simulation.config import CONFIG_DIR, AgentConfig, config_hash, decision_config_hash
 
 REPO = CONFIG_DIR.parent
 
@@ -64,7 +64,13 @@ def run_metadata(agent: AgentConfig) -> dict[str, Any]:
         "prices_usd_per_mtok": hosted.models[llm.model].prices_usd_per_mtok.model_dump(),
         "pricing_source": hosted.pricing_source,
         "pricing_checked": hosted.pricing_checked,
-        "agent_config_hash": config_hash(agent),
+        "agent_config_hash": config_hash(agent),  # everything, transport included
+        "decision_config_hash": decision_config_hash(agent),  # what can change decisions
+        "transport": {
+            "request_timeout_s": hosted.request_timeout_s,
+            "http_retries": hosted.http_retries,
+            "retry_after_max_s": hosted.retry_after_max_s,
+        },
     }
 
 

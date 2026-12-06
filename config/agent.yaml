@@ -77,8 +77,17 @@ llm:
     # the probe showed it is never read back (each D step uses a different reply schema,
     # and cached prefixes do not carry across schemas), so it only added 1.25x writes.
     cache_conversation: false
-    timeout_s: 120.0                # seconds per API request (SDK retries on top)
-    sdk_max_retries: 2              # count; SDK retries on 429/5xx/connection errors
+    # Transport (SPEC v0.4 §8.4): outside the decision hash. The SDK's own retries are off;
+    # the client makes and logs every attempt itself, with the SDK's retry policy.
+    # Pilots 3b/3b3 (874 calls): latency p95 2.8 s, p99 7.2 s, max 11.3 s apart from one
+    # 122.6 s call under the old 120 s timeout.
+    request_timeout_s: 45.0         # seconds per attempt (connect + read)
+    http_retries: 2                 # count; further attempts after a retryable failure
+    retry_backoff_initial_s: 0.5    # seconds; wait before retry n = initial x 2^(n-1) ...
+    retry_backoff_max_s: 8.0        # seconds; ... capped here, then scaled by 1 - jitter x U(0,1)
+    retry_jitter_frac: 0.25         # fraction of the backoff removed at random (0 = none)
+    retry_jitter_seed: 0            # seed of the jitter generator (numpy, per client)
+    retry_after_max_s: 60.0         # seconds; a longer server retry-after is not waited: give up
     cost_cap_usd: 5.0               # $ per run ID (across resumes); a run stops cleanly when reached
     # Worst-case pre-call cost check counts prompt tokens as characters / this (chars/token;
     # deliberately low so the check over-estimates and the cap is never crossed).

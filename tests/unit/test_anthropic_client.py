@@ -8,7 +8,7 @@ neither the API key nor thinking content ever reaches records, caches or message
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -91,7 +91,7 @@ def _client(
     agent: AgentConfig, api: Handler, cap_usd: float = 5.0
 ) -> tuple[AnthropicClient, CostMeter]:
     meter = CostMeter(cap_usd)
-    hosted = agent.llm.hosted.model_copy(update={"sdk_max_retries": 0})
+    hosted = agent.llm.hosted.model_copy(update={"http_retries": 0})
     http = anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(api))
     return AnthropicClient(hosted, meter, FAKE_KEY, http_client=http), meter
 
@@ -543,3 +543,178 @@ def test_other_invalid_replies_are_not_runaways(
     calls = pol.records[0].llm_calls
     assert [c.runaway for c in calls] == [False, False] and not calls[0].valid
     assert api.bodies[1]["messages"][-1]["content"][0]["text"].startswith("Your reply was invalid")
+
+
+# --------------------------------------------------------------------------- attempts (v0.4)
+
+NO_HEADERS: dict[str, str] = {}
+_BUSY: dict[str, Any] = {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}
+
+
+Step = Exception | tuple[int, dict[str, Any], dict[str, str]]
+
+
+class Steps:
+    """A fake API scripted per attempt: an exception to raise, or (status, body, headers)."""
+
+    def __init__(self, steps: Sequence[Step]) -> None:
+        self.steps: list[Step] = list(steps)
+        self.n = 0
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        self.n += 1
+        step = self.steps.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        status, body, headers = step
+        return httpx2.Response(
+            status, json=body, headers={"request-id": f"req_{self.n}", **headers}
+        )
+
+
+def _retrying_client(
+    agent: AgentConfig, api: Handler, cap_usd: float = 5.0, **hosted: Any
+) -> tuple[AnthropicClient, CostMeter, list[float]]:
+    meter = CostMeter(cap_usd)
+    cfg = agent.llm.hosted.model_copy(update={"http_retries": 2, **hosted})
+    http = anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(api))
+    slept: list[float] = []
+    client = AnthropicClient(cfg, meter, FAKE_KEY, http_client=http, sleep=slept.append)
+    return client, meter, slept
+
+
+def _timeout(request: httpx2.Request | None = None) -> Exception:
+    return httpx2.ReadTimeout("slow")
+
+
+def test_sdk_retries_are_off_and_the_request_timeout_is_set(agent_cfg: AgentConfig) -> None:
+    client, _, _ = _retrying_client(agent_cfg, Steps([]))
+    sdk = client._sdk  # pyright: ignore[reportPrivateUsage]
+    assert sdk.max_retries == 0
+    assert sdk.timeout == agent_cfg.llm.hosted.request_timeout_s == 45.0
+
+
+def test_timeout_then_success_logs_both_attempts_and_holds_the_worst_case(
+    agent_cfg: AgentConfig,
+) -> None:
+    api = Steps([_timeout(), (200, _message(b_commit(3)), NO_HEADERS)])
+    client, meter, slept = _retrying_client(agent_cfg, api, retry_jitter_frac=0.0)
+    r = client.complete(_request())
+    first, second = r.attempts
+    assert (first.outcome, first.retryable, first.status) == ("timeout", True, None)
+    assert first.error == "APITimeoutError" and first.wait_s == slept[0] == 0.5
+    assert (second.outcome, second.status, second.request_id) == ("ok", 200, "req_2")
+    assert r.unconfirmed_usd > 0  # the timed-out attempt may have been billed: worst case kept
+    assert meter.unconfirmed_usd == pytest.approx(r.unconfirmed_usd)
+    assert meter.spent_usd == pytest.approx(r.billed_usd + r.unconfirmed_usd)
+    assert meter.reserved_usd == 0.0 and meter.calls == 1
+    assert r.latency_s is not None and r.latency_s >= first.latency_s + second.latency_s
+
+
+def test_retry_after_header_is_waited_and_logged(agent_cfg: AgentConfig) -> None:
+    api = Steps([(429, _BUSY, {"retry-after": "2"}), (200, _message(b_commit(3)), NO_HEADERS)])
+    client, meter, slept = _retrying_client(agent_cfg, api)
+    r = client.complete(_request())
+    assert slept == [2.0]
+    assert r.attempts[0].status == 429 and r.attempts[0].retry_after_s == 2.0
+    assert r.unconfirmed_usd == 0.0 and meter.unconfirmed_usd == 0.0  # an error is not billed
+
+
+def test_retry_after_ms_takes_precedence(agent_cfg: AgentConfig) -> None:
+    headers = {"retry-after-ms": "1500", "retry-after": "9"}
+    api = Steps([(529, _BUSY, headers), (200, _message(b_commit(3)), NO_HEADERS)])
+    client, _, slept = _retrying_client(agent_cfg, api)
+    client.complete(_request())
+    assert slept == [1.5]
+
+
+def test_exhausted_retries_raise_with_every_attempt(agent_cfg: AgentConfig) -> None:
+    api = Steps([(529, _BUSY, NO_HEADERS), (500, _BUSY, NO_HEADERS), (503, _BUSY, NO_HEADERS)])
+    client, meter, slept = _retrying_client(agent_cfg, api, retry_jitter_frac=0.0)
+    with pytest.raises(LLMClientError, match=r"HTTP 503\) after 3 attempts") as info:
+        client.complete(_request())
+    assert [a.status for a in info.value.attempts] == [529, 500, 503]
+    assert slept == [0.5, 1.0]  # exponential backoff; the last attempt does not wait
+    assert [a.wait_s for a in info.value.attempts] == [0.5, 1.0, 0.0]
+    assert meter.calls == 0 and meter.spent_usd == 0.0 and meter.reserved_usd == 0.0
+
+
+def test_backoff_is_capped_and_jittered_within_bounds(agent_cfg: AgentConfig) -> None:
+    api = Steps([(500, _BUSY, NO_HEADERS)] * 4)
+    client, _, slept = _retrying_client(
+        agent_cfg, api, http_retries=3, retry_backoff_initial_s=4.0, retry_backoff_max_s=6.0
+    )
+    with pytest.raises(LLMClientError):
+        client.complete(_request())
+    caps = [4.0, 6.0, 6.0]
+    assert len(slept) == 3
+    assert all(0.75 * c <= w <= c for w, c in zip(slept, caps, strict=True))
+
+
+def test_long_retry_after_gives_up_instead_of_waiting(agent_cfg: AgentConfig) -> None:
+    api = Steps([(429, _BUSY, {"retry-after": "600"})])
+    client, _, slept = _retrying_client(agent_cfg, api)
+    with pytest.raises(LLMClientError, match=r"after 1 attempt$") as info:
+        client.complete(_request())
+    assert slept == [] and info.value.attempts[0].retry_after_s == 600.0
+
+
+def test_x_should_retry_header_overrides_the_status(agent_cfg: AgentConfig) -> None:
+    api = Steps([(500, _BUSY, {"x-should-retry": "false"})])
+    client, _, slept = _retrying_client(agent_cfg, api)
+    with pytest.raises(LLMClientError, match=r"after 1 attempt$"):
+        client.complete(_request())
+    assert slept == [] and api.n == 1
+
+
+def test_fatal_status_is_not_retried(agent_cfg: AgentConfig) -> None:
+    err = {"type": "error", "error": {"type": "invalid_request_error", "message": "nope"}}
+    api = Steps([(400, err, NO_HEADERS)])
+    client, meter, _ = _retrying_client(agent_cfg, api)
+    with pytest.raises(HostedBackendFatalError):
+        client.complete(_request())
+    assert api.n == 1 and meter.reserved_usd == 0.0
+
+
+def test_every_attempt_reaches_the_decision_record_even_when_all_fail(
+    agent_cfg: AgentConfig, world_cfg: WorldConfig, scenarios_cfg: ScenariosConfig
+) -> None:
+    """All attempts of the first call fail (a planner retry), the second call works."""
+    api = Steps(
+        [_timeout(), (503, _BUSY, NO_HEADERS), _timeout(), (200, _message(b_commit(3)), NO_HEADERS)]
+        + [(200, _message(b_commit(3)), NO_HEADERS)] * 40
+    )
+    agent = _hosted_agent(agent_cfg)
+    client, _, _ = _retrying_client(agent, api)
+    ep = make_episode(world_cfg, scenarios_cfg, "drought", "moderate", 0)
+    pol = planner(ep, "B", client, agent, world_cfg)
+    pol.decide(first_obs(ep))
+    failed, ok = pol.records[0].llm_calls
+    assert [a.outcome for a in failed.attempts] == ["timeout", "http_error", "timeout"]
+    assert failed.latency_s is not None and failed.unconfirmed_usd > 0 and not failed.valid
+    assert [a.outcome for a in ok.attempts] == ["ok"] and ok.valid
+
+
+def test_parallel_reservations_never_cross_the_cap() -> None:
+    import threading
+
+    meter = CostMeter(cap_usd=1.0)
+    granted: list[float] = []
+    lock = threading.Lock()
+
+    def worker() -> None:
+        for _ in range(50):
+            try:
+                held = meter.reserve(0.03)
+            except CostCapReachedError:
+                return
+            with lock:
+                granted.append(held)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sum(granted) <= 1.0 + 1e-12 and len(granted) == 33
+    assert meter.reserved_usd == pytest.approx(sum(granted))

@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import re
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -86,6 +87,26 @@ class TokenUsage:
         return self.input_tokens + self.cache_write_tokens + self.cache_read_tokens
 
 
+AttemptOutcome = Literal["ok", "timeout", "connection_error", "http_error"]
+
+
+@dataclass(frozen=True, slots=True)
+class Attempt:
+    """One HTTP attempt of a hosted call (SPEC v0.4 §8.4): every attempt is logged, including
+    the ones the client retried. Times in seconds from the call's start."""
+
+    index: int  # 0 = first attempt
+    outcome: AttemptOutcome
+    started_s: float
+    latency_s: float
+    status: int | None = None  # HTTP status, when the server answered
+    request_id: str | None = None
+    retryable: bool = False
+    retry_after_s: float | None = None  # the server's retry-after, if it sent one
+    wait_s: float = 0.0  # waited after this attempt before the next one
+    error: str | None = None  # exception class name; never a message body
+
+
 @dataclass(frozen=True, slots=True)
 class LLMResponse:
     text: str
@@ -99,6 +120,10 @@ class LLMResponse:
     thinking_on: bool = False
     latency_s: float | None = None  # wall time of the backend call (None if served from cache)
     request_id: str | None = None
+    attempts: tuple[Attempt, ...] = ()  # hosted only; empty when served from the cache
+    # $ counted against the cap for attempts whose billing is unknown (timeouts, dropped
+    # connections: the server may have produced output); hosted only.
+    unconfirmed_usd: float = 0.0
 
     @property
     def billed_usd(self) -> float:
@@ -113,9 +138,18 @@ class LLMClientError(RuntimeError):
     (a refusal or a truncated reply), so the decision record still accounts for the tokens.
     """
 
-    def __init__(self, message: str, response: LLMResponse | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        response: LLMResponse | None = None,
+        attempts: tuple[Attempt, ...] = (),
+        unconfirmed_usd: float = 0.0,
+    ) -> None:
         super().__init__(message)
         self.response = response
+        # The attempts made (when no response carries them: every attempt failed).
+        self.attempts = response.attempts if response is not None else attempts
+        self.unconfirmed_usd = response.unconfirmed_usd if response is not None else unconfirmed_usd
 
 
 class LLMClient(Protocol):
@@ -144,6 +178,7 @@ class ResponseCache:
 
     def __init__(self, path: Path | None = None) -> None:
         self._path = path
+        self._lock = threading.Lock()  # episodes run in parallel threads (SPEC v0.4 §9.5)
         self._entries: dict[str, dict[str, Any]] = {}
         if path is not None and path.exists():
             for line in path.read_text().splitlines():
@@ -152,7 +187,8 @@ class ResponseCache:
                     self._entries[entry["key"]] = entry
 
     def get(self, key: str) -> dict[str, Any] | None:
-        return self._entries.get(key)
+        with self._lock:
+            return self._entries.get(key)
 
     def put(self, key: str, request: LLMRequest, response: LLMResponse) -> None:
         """Store a response. Only the reply text and counts are kept: no prompt text, no
@@ -171,11 +207,13 @@ class ResponseCache:
             "stop_reason": response.stop_reason,
             "thinking_on": response.thinking_on,
         }
-        self._entries[key] = entry
-        if self._path is not None:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a") as fh:
-                fh.write(json.dumps(entry, sort_keys=True) + "\n")
+        line = json.dumps(entry, sort_keys=True) + "\n"
+        with self._lock:
+            self._entries[key] = entry
+            if self._path is not None:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                with self._path.open("a") as fh:
+                    fh.write(line)
 
     def __len__(self) -> int:
         return len(self._entries)

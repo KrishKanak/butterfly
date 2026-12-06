@@ -22,6 +22,7 @@ D against C. The world applies the returned actions only through the decision ga
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import re
 from collections.abc import Callable, Sequence
@@ -34,7 +35,14 @@ from pydantic import BaseModel, ValidationError
 
 from agents.baselines import make_a_plus
 from agents.context import DecisionMemory, RegistrySpec, Variant, registry_spec
-from agents.llm_clients import ChatMessage, LLMClient, LLMClientError, LLMRequest, LLMResponse
+from agents.llm_clients import (
+    Attempt,
+    ChatMessage,
+    LLMClient,
+    LLMClientError,
+    LLMRequest,
+    LLMResponse,
+)
 from agents.prompts import (
     ASK_B,
     ASK_CHOOSE,
@@ -49,6 +57,7 @@ from agents.prompts import (
     section,
 )
 from agents.schemas import (
+    AttemptLog,
     BCommit,
     CommitResult,
     DChoice,
@@ -422,12 +431,16 @@ class LLMPlannerPolicy:
                 result: T | None = None
                 text = ""
                 billed: LLMResponse | None = None  # what to account tokens and cost from
+                attempts: tuple[Attempt, ...] = ()
+                unconfirmed = 0.0
                 try:
                     response = self._client.complete(request)
                     billed = response
+                    attempts, unconfirmed = response.attempts, response.unconfirmed_usd
                 except LLMClientError as exc:
                     response, error = None, f"backend error: {exc}"
                     billed = exc.response
+                    attempts, unconfirmed = exc.attempts, exc.unconfirmed_usd
                     if billed is not None and billed.stop_reason == "max_tokens":
                         runaway = True
                         error = f"cut off at {request.max_tokens} tokens"
@@ -442,9 +455,13 @@ class LLMPlannerPolicy:
                         runaway = _rationale_too_long(exc)
                     except InvalidOutputError as exc:
                         error = str(exc)
-                record = _call_record(output.__name__, request, billed, text, error)
+                record = _call_record(
+                    output.__name__, request, billed, text, error, attempts, unconfirmed
+                )
                 run.llm_calls.append(record.model_copy(update={"runaway": runaway}))
                 span.set_attributes(_chat_attributes(run.llm_calls[-1]))
+                for a in attempts:
+                    span.add_event("attempt", _attempt_attributes(a))
             if error is None:
                 return result  # type: ignore[return-value]  # set whenever error is None
             if run.retries >= llm.max_retries:
@@ -455,11 +472,21 @@ class LLMPlannerPolicy:
 
 
 def _call_record(
-    stage: str, request: LLMRequest, billed: LLMResponse | None, text: str, error: str | None
+    stage: str,
+    request: LLMRequest,
+    billed: LLMResponse | None,
+    text: str,
+    error: str | None,
+    attempts: tuple[Attempt, ...] = (),
+    unconfirmed_usd: float = 0.0,
 ) -> LLMCallRecord:
     """One LLM call's record. ``billed`` is the response the tokens were spent on (also set
-    for a refusal or a truncated reply, which the planner treats as invalid)."""
+    for a refusal or a truncated reply, which the planner treats as invalid). ``attempts``
+    are the hosted client's HTTP attempts, also when all of them failed (``billed`` None)."""
     usage = billed.usage if billed is not None else None
+    latency = None if billed is None or billed.cached else billed.latency_s
+    if billed is None and attempts:  # every attempt failed: the time they took
+        latency = attempts[-1].started_s + attempts[-1].latency_s
     return LLMCallRecord(
         stage=stage,
         schema_name=stage,
@@ -477,11 +504,30 @@ def _call_record(
         thinking_on=billed.thinking_on if billed else False,
         thinking_tokens=usage.thinking_tokens if usage else 0,
         cost_usd=billed.billed_usd if billed else 0.0,
-        latency_s=None if billed is None or billed.cached else billed.latency_s,
+        latency_s=latency,
         served_model=billed.served_model if billed else None,
         stop_reason=billed.stop_reason if billed else None,
         request_id=None if billed is None or billed.cached else billed.request_id,
+        attempts=[AttemptLog(**dataclasses.asdict(a)) for a in attempts],
+        unconfirmed_usd=unconfirmed_usd,
     )
+
+
+def _attempt_attributes(a: Attempt) -> dict[str, AttributeValue]:
+    attrs: dict[str, AttributeValue] = {
+        "butterfly.attempt.index": a.index,
+        "butterfly.attempt.outcome": a.outcome,
+        "butterfly.attempt.latency_s": a.latency_s,
+        "butterfly.attempt.wait_s": a.wait_s,
+        "butterfly.attempt.retryable": a.retryable,
+    }
+    if a.status is not None:
+        attrs["http.response.status_code"] = a.status
+    if a.retry_after_s is not None:
+        attrs["butterfly.attempt.retry_after_s"] = a.retry_after_s
+    if a.error is not None:
+        attrs["error.type"] = a.error
+    return attrs
 
 
 def _chat_attributes(rec: LLMCallRecord) -> dict[str, AttributeValue]:
@@ -500,6 +546,8 @@ def _chat_attributes(rec: LLMCallRecord) -> dict[str, AttributeValue]:
         "butterfly.llm.thinking_on": rec.thinking_on,
         "butterfly.llm.cost_usd": rec.cost_usd,
         "butterfly.llm.prompt_hash": rec.prompt_hash,
+        "butterfly.llm.attempts": len(rec.attempts),
+        "butterfly.llm.unconfirmed_usd": rec.unconfirmed_usd,
     }
     if rec.served_model is not None:
         attrs[tracing.GEN_AI_RESPONSE_MODEL] = rec.served_model

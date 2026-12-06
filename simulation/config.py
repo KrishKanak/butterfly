@@ -348,8 +348,13 @@ class HostedConfig(StrictModel):
     thinking_allowance_tokens: int = Field(ge=0)
     cache_ttl: Literal["5m", "1h"]
     cache_conversation: bool
-    timeout_s: float = Field(gt=0)
-    sdk_max_retries: int = Field(ge=0)
+    request_timeout_s: float = Field(gt=0)
+    http_retries: int = Field(ge=0)
+    retry_backoff_initial_s: float = Field(ge=0)
+    retry_backoff_max_s: float = Field(ge=0)
+    retry_jitter_frac: float = Field(ge=0, le=1)
+    retry_jitter_seed: int = Field(ge=0)
+    retry_after_max_s: float = Field(ge=0)
     cost_cap_usd: float = Field(gt=0)
     worst_case_chars_per_token: float = Field(gt=0)
     models: dict[str, HostedModelConfig] = Field(min_length=1)
@@ -532,7 +537,70 @@ def load_experiments(path: Path | None = None) -> ExperimentsConfig:
 
 def config_hash(*models: BaseModel) -> str:
     """Stable sha256 over the canonical JSON of the given config models."""
-    payload = json.dumps(
-        [m.model_dump(mode="json") for m in models], sort_keys=True, separators=(",", ":")
-    )
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return _sha_json([m.model_dump(mode="json") for m in models])
+
+
+def _sha_json(payload: object) -> str:
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+# Agent settings that cannot change a decision (SPEC v0.4 §8.4): how requests are sent and
+# retried, the cost cap, where responses are cached, how the key is found, and prices.
+# Everything else in AgentConfig - including llm.max_retries (invalid replies tolerated
+# before the A+ fallback) and search.rollout_budget - is inside the decision hash.
+REQUEST_FIELDS: tuple[str, ...] = (  # how one request is sent and retried (v0.4)
+    "request_timeout_s",
+    "http_retries",
+    "retry_backoff_initial_s",
+    "retry_backoff_max_s",
+    "retry_jitter_frac",
+    "retry_jitter_seed",
+    "retry_after_max_s",
+)
+TRANSPORT_FIELDS: tuple[str, ...] = (
+    *REQUEST_FIELDS,
+    "cost_cap_usd",
+    "worst_case_chars_per_token",
+)  # all under llm.hosted
+ACCOUNTING_FIELDS: tuple[str, ...] = (
+    "api_key_env",
+    "env_file",
+    "pricing_source",
+    "pricing_checked",
+)  # under llm.hosted; plus llm.cache_path and llm.hosted.models.*.prices_usd_per_mtok
+
+
+def decision_view(agent: AgentConfig) -> dict[str, Any]:
+    """The part of the agent config that can change decisions (the decision hash's input)."""
+    dump = agent.model_dump(mode="json")
+    llm = dump["llm"]
+    del llm["cache_path"]
+    hosted = llm["hosted"]
+    for key in (*TRANSPORT_FIELDS, *ACCOUNTING_FIELDS):
+        del hosted[key]
+    for model in hosted["models"].values():
+        del model["prices_usd_per_mtok"]
+    return dump
+
+
+def decision_config_hash(agent: AgentConfig) -> str:
+    """Hash of everything in the agent config that can change a decision. Replays and
+    result comparisons check this one; transport changes (e.g. the request timeout) keep it."""
+    return _sha_json(decision_view(agent))
+
+
+# Transport settings of the runs before v0.4 (pilots 3b and 3b3), for their legacy full hash.
+LEGACY_TRANSPORT: dict[str, float | int] = {"timeout_s": 120.0, "sdk_max_retries": 2}
+
+
+def legacy_agent_config_hash(agent: AgentConfig) -> str:
+    """The pre-v0.4 ``agent_config_hash`` this config would have had: the full config with
+    the v0.4 request settings replaced by the old two (``LEGACY_TRANSPORT``). Used only to
+    check that a pre-v0.4 run was made with today's decision settings."""
+    dump = agent.model_dump(mode="json")
+    hosted = dump["llm"]["hosted"]
+    for key in REQUEST_FIELDS:
+        del hosted[key]
+    hosted.update(LEGACY_TRANSPORT)
+    return _sha_json([dump])

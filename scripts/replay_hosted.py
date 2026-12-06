@@ -27,7 +27,14 @@ from agents.planner import LLMPlannerPolicy, make_llm_planner
 from counterfactual.evaluate import Objective
 from scripts.hosted_common import REPO, hosted_agent, run_metadata
 from scripts.run_hosted import parse_arm
-from simulation.config import load_agent, load_experiments, load_scenarios, load_world
+from simulation.config import (
+    AgentConfig,
+    legacy_agent_config_hash,
+    load_agent,
+    load_experiments,
+    load_scenarios,
+    load_world,
+)
 from simulation.forecast import Forecaster
 from simulation.runner import EpisodeResult, make_episode, run_episode
 from telemetry import tracing
@@ -76,12 +83,21 @@ def select(
             yield e
 
 
+def same_decision_config(agent: AgentConfig, entry: dict[str, Any]) -> bool:
+    """Whether ``agent`` makes the same decisions as the recorded run: its decision hash
+    (v0.4); for runs before v0.4, which recorded only the full hash, the full hash this
+    config would have had with the transport settings of that time."""
+    if "decision_config_hash" in entry:
+        return run_metadata(agent)["decision_config_hash"] == entry["decision_config_hash"]
+    return legacy_agent_config_hash(agent) == entry["agent_config_hash"]
+
+
 def replay(entry: dict[str, Any], episode_id: str | None = None) -> Replay:
     """Re-run one recorded episode from the cache and check it reproduces exactly."""
     world, scen, exp = load_world(), load_scenarios(), load_experiments()
     _, model, thinking = parse_arm(entry["arm"])
     agent = hosted_agent(load_agent(), model, thinking)
-    if run_metadata(agent)["agent_config_hash"] != entry["agent_config_hash"]:
+    if not same_decision_config(agent, entry):
         raise SystemExit("agent config differs from the recorded run; replay would not match")
     exp_seeds = set(exp.seeds.dev)
     if entry["seed"] not in exp_seeds:

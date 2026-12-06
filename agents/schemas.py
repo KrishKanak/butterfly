@@ -321,6 +321,21 @@ class ToolError(Strict):
 # --------------------------------------------------------------------------- records
 
 
+class AttemptLog(Strict):
+    """One HTTP attempt of a hosted LLM call (v0.4): retried attempts are logged too."""
+
+    index: int
+    outcome: Literal["ok", "timeout", "connection_error", "http_error"]
+    started_s: float  # seconds from the call's start
+    latency_s: float
+    status: int | None
+    request_id: str | None
+    retryable: bool
+    retry_after_s: float | None
+    wait_s: float  # seconds waited after this attempt
+    error: str | None  # exception class name
+
+
 class LLMCallRecord(Strict):
     stage: str
     schema_name: str
@@ -346,6 +361,10 @@ class LLMCallRecord(Strict):
     request_id: str | None = None
     # The reply ran too long: cut off at max_tokens, or a rationale over the limit.
     runaway: bool = False
+    # Hosted only (v0.4): every HTTP attempt, and the worst-case $ counted for attempts
+    # whose billing is unknown (timeouts, dropped connections). latency_s covers them all.
+    attempts: list[AttemptLog] = Field(default_factory=lambda: [])
+    unconfirmed_usd: float = 0.0
 
 
 class ToolCallRecord(Strict):

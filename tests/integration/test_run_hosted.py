@@ -63,7 +63,7 @@ def _run(
 ) -> int:
     def fake_client(agent: AgentConfig, meter: CostMeter) -> AnthropicClient:
         http = anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(api))
-        hosted = agent.llm.hosted.model_copy(update={"sdk_max_retries": 0})
+        hosted = agent.llm.hosted.model_copy(update={"http_retries": 0})
         return AnthropicClient(hosted, meter, "sk-fake", http_client=http)
 
     monkeypatch.setattr(run_hosted, "make_client", fake_client)

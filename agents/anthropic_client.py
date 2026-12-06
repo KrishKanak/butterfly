@@ -20,8 +20,17 @@ Request shape, per call:
 - **No refusal fallback model.** Switching models mid-experiment would contaminate the model
   comparison; a refusal is an invalid output (one retry, then the A+ fallback), recorded.
 
+Attempts (v0.4): the SDK's automatic retries are off (``max_retries=0``). The client makes
+each attempt itself, with the SDK's retry policy - retry on timeouts, connection errors and
+HTTP 408/409/429/5xx unless the server sends ``x-should-retry: false`` (or when it sends
+``true``); wait the server's ``retry-after-ms``/``retry-after`` if given (giving up when it
+exceeds ``retry_after_max_s``), else exponential backoff with jitter - and records every
+attempt (outcome, status, latency, request id, retry-after, wait) in the response. Each
+attempt reserves its worst-case cost against the cap first; an attempt whose billing is
+unknown (timeout, dropped connection) keeps that worst case as unconfirmed spend.
+
 Errors: transient failures (rate limits, overload, 5xx, timeouts, connection errors) that
-survive the SDK's own retries become ``LLMClientError`` (the planner's retry/fallback path,
+survive the retries become ``LLMClientError`` (the planner's retry/fallback path,
 SPEC §8.2). Configuration, authentication, permission and billing errors raise
 ``HostedBackendFatalError`` and stop the run: falling back to A+ on every call would silently
 corrupt the results.
@@ -29,15 +38,27 @@ corrupt the results.
 
 from __future__ import annotations
 
+import dataclasses
+import email.utils
 import json
 import time
+from collections.abc import Callable
 from typing import Any, cast
 
 import anthropic
+import httpx2
+import numpy as np
 from anthropic.types import Message, MessageParam, TextBlockParam
 
 from agents.costs import CostMeter, price_usd, worst_case_usd
-from agents.llm_clients import LLMClientError, LLMRequest, LLMResponse, TokenUsage
+from agents.llm_clients import (
+    Attempt,
+    AttemptOutcome,
+    LLMClientError,
+    LLMRequest,
+    LLMResponse,
+    TokenUsage,
+)
 from simulation.config import HostedConfig, HostedModelConfig
 
 # HTTP statuses worth the planner's retry (after the SDK's own retries); others are fatal.
@@ -57,14 +78,18 @@ class AnthropicClient:
         meter: CostMeter,
         api_key: str,
         http_client: anthropic.DefaultHttpxClient | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._hosted = hosted
         self._meter = meter
-        # The key goes straight into the SDK client and is not kept on this object.
+        self._sleep = sleep
+        self._jitter = np.random.default_rng(hosted.retry_jitter_seed)
+        # The key goes straight into the SDK client and is not kept on this object. The SDK's
+        # own retries are off: every attempt is made and logged here.
         self._sdk = anthropic.Anthropic(
             api_key=api_key,
-            timeout=hosted.timeout_s,
-            max_retries=hosted.sdk_max_retries,
+            timeout=hosted.request_timeout_s,
+            max_retries=0,
             http_client=http_client,
         )
 
@@ -121,27 +146,103 @@ class AnthropicClient:
         cfg = self.model_config(request.model)
         params = self.request_params(request)
         prompt_chars = sum(len(m.content) for m in request.messages) + len(request.output_schema)
-        self._meter.check(
-            worst_case_usd(
-                cfg, prompt_chars, request.max_tokens, self._hosted.worst_case_chars_per_token
-            )
+        worst = worst_case_usd(
+            cfg, prompt_chars, request.max_tokens, self._hosted.worst_case_chars_per_token
         )
-        started = time.perf_counter()
-        try:
-            message = cast(Message, self._sdk.messages.create(**params))
-        except anthropic.APIConnectionError as exc:  # includes timeouts
-            raise LLMClientError(f"connection error ({type(exc).__name__})") from exc
-        except anthropic.APIStatusError as exc:
-            status = exc.status_code
-            if status in _TRANSIENT_STATUS or status >= 500:
-                raise LLMClientError(f"API error {type(exc).__name__} (HTTP {status})") from exc
-            raise HostedBackendFatalError(
-                f"API error {type(exc).__name__} (HTTP {status}, request {exc.request_id}): "
-                f"{exc.message}"
-            ) from exc
-        latency = time.perf_counter() - started
-        response = self._response(request, cfg, message, latency, params)
-        self._meter.record(request.model, response.billed_usd)
+        n_attempts = 1 + self._hosted.http_retries
+        attempts: list[Attempt] = []
+        unconfirmed = 0.0
+        call_start = time.perf_counter()
+        for index in range(n_attempts):
+            held = self._meter.reserve(worst)  # CostCapReachedError stops the run here
+            settled = False
+            started = time.perf_counter()
+            try:
+                message = cast(Message, self._sdk.messages.create(**params))
+            except anthropic.APIConnectionError as exc:  # includes APITimeoutError
+                unconfirmed += self._meter.settle(held, request.model, None, call=False)
+                settled = True
+                timeout = isinstance(exc, anthropic.APITimeoutError)
+                outcome: AttemptOutcome = "timeout" if timeout else "connection_error"
+                failure = f"{outcome.replace('_', ' ')} ({type(exc).__name__})"
+                status, request_id, retry_after = None, None, None
+                retryable, error = True, type(exc).__name__
+            except anthropic.APIStatusError as exc:
+                self._meter.settle(held, request.model, 0.0, call=False)
+                settled = True
+                status, request_id = exc.status_code, exc.request_id
+                retryable = _should_retry(exc.response)
+                if not retryable and not _transient(status):
+                    raise HostedBackendFatalError(
+                        f"API error {type(exc).__name__} (HTTP {status}, request "
+                        f"{request_id}): {exc.message}"
+                    ) from exc
+                outcome, error = "http_error", type(exc).__name__
+                failure = f"API error {type(exc).__name__} (HTTP {status})"
+                retry_after = _retry_after_s(exc.response.headers)
+            else:
+                latency = time.perf_counter() - started
+                attempts.append(
+                    Attempt(
+                        index,
+                        "ok",
+                        started - call_start,
+                        latency,
+                        status=200,
+                        request_id=message._request_id,  # pyright: ignore[reportPrivateUsage]
+                    )
+                )
+                response = self._response(request, cfg, message, latency, params)
+                self._meter.settle(held, request.model, response.billed_usd, call=True)
+                settled = True
+                response = dataclasses.replace(
+                    response,
+                    latency_s=time.perf_counter() - call_start,  # all attempts and waits
+                    attempts=tuple(attempts),
+                    unconfirmed_usd=unconfirmed,
+                )
+                return self._checked(message, response)
+            finally:
+                if not settled:  # an unexpected exception: billing unknown
+                    self._meter.settle(held, request.model, None, call=False)
+            latency = time.perf_counter() - started
+            wait = self._wait_s(index, retryable, retry_after, n_attempts)
+            attempts.append(
+                Attempt(
+                    index,
+                    outcome,
+                    started - call_start,
+                    latency,
+                    status=status,
+                    request_id=request_id,
+                    retryable=retryable,
+                    retry_after_s=retry_after,
+                    wait_s=wait or 0.0,
+                    error=error,
+                )
+            )
+            if wait is None:
+                tried = f"after {len(attempts)} attempt{'s' * (len(attempts) > 1)}"
+                raise LLMClientError(
+                    f"{failure} {tried}", attempts=tuple(attempts), unconfirmed_usd=unconfirmed
+                )
+            self._sleep(wait)
+        raise AssertionError("unreachable: the last attempt returns or raises")
+
+    def _wait_s(
+        self, index: int, retryable: bool, retry_after: float | None, n_attempts: int
+    ) -> float | None:
+        """Seconds to wait before the next attempt, or None to give up."""
+        h = self._hosted
+        if not retryable or index + 1 >= n_attempts:
+            return None
+        if retry_after is not None and retry_after > 0:
+            return retry_after if retry_after <= h.retry_after_max_s else None
+        backoff = min(h.retry_backoff_initial_s * 2.0**index, h.retry_backoff_max_s)
+        return backoff * (1.0 - h.retry_jitter_frac * float(self._jitter.random()))
+
+    def _checked(self, message: Message, response: LLMResponse) -> LLMResponse:
+        """A billed reply that cannot be used is an invalid output (with its usage)."""
         if message.stop_reason == "refusal":
             details = message.stop_details
             category = details.category if details is not None else None
@@ -204,6 +305,38 @@ class AnthropicClient:
             latency_s=latency_s,
             request_id=message._request_id,  # pyright: ignore[reportPrivateUsage]  # public SDK field
         )
+
+
+def _transient(status: int) -> bool:
+    return status in _TRANSIENT_STATUS or status >= 500
+
+
+def _should_retry(response: httpx2.Response) -> bool:
+    """The SDK's retry rule: the server's ``x-should-retry`` header, else the status."""
+    header = response.headers.get("x-should-retry")
+    if header == "true":
+        return True
+    if header == "false":
+        return False
+    return _transient(response.status_code)
+
+
+def _retry_after_s(headers: httpx2.Headers) -> float | None:
+    """The server's retry-after in seconds (``retry-after-ms``, then ``retry-after`` as
+    seconds or an HTTP date), as the SDK reads it; None if absent or unreadable."""
+    for name, scale in (("retry-after-ms", 1000.0), ("retry-after", 1.0)):
+        value = headers.get(name)
+        if value is None:
+            continue
+        try:
+            return float(value) / scale
+        except ValueError:
+            pass
+    date = headers.get("retry-after")
+    parsed = email.utils.parsedate_tz(date) if date else None
+    if parsed is None:
+        return None
+    return float(email.utils.mktime_tz(parsed) - time.time())
 
 
 def _split(request: LLMRequest) -> tuple[str, list[tuple[Any, str]]]:
