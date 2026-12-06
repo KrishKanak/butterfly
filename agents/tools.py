@@ -72,6 +72,17 @@ VARIANT_TOOLS: dict[str, frozenset[str]] = {
     "B": frozenset(TOOL_NAMES) - SIMULATION_TOOLS,
     "D": frozenset(TOOL_NAMES),
 }
+# Each tool's request and success-output models (a call may instead return a ToolError).
+# The registry dispatches on the request models; the MCP server publishes both as schemas.
+TOOL_IO: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
+    "observe_world": (Empty, ObservationView),
+    "get_forecast": (Empty, ForecastView),
+    "list_actions": (Empty, ActionsView),
+    "simulate_plan": (SimulateRequest, SimulateResult),
+    "compare_plans": (CompareRequest, CompareResult),
+    "get_history": (HistoryRequest, HistoryResult),
+    "propose_commit": (CommitRequest, CommitResult),
+}
 HAZARD_NOTE = (
     "Public hazard model, the same in every situation: forecast samples may include a "
     "network failure or a demand spike starting on any day with these probabilities."
@@ -188,14 +199,17 @@ class ToolRegistry:
         self.calls: list[ToolCallRecord] = []
         self.committed: Plan | None = None
         self.baseline = Plan(restriction=ctx.obs.restriction)
+        handlers: dict[str, Callable[[Any], BaseModel]] = {
+            "observe_world": lambda _r: self._observe_world(),
+            "get_forecast": lambda _r: self._get_forecast(),
+            "list_actions": lambda _r: self._list_actions(),
+            "simulate_plan": self._simulate_plan,
+            "compare_plans": self._compare_plans,
+            "get_history": self._get_history,
+            "propose_commit": self._propose_commit,
+        }
         self._dispatch: dict[str, tuple[type[BaseModel], Callable[[Any], BaseModel]]] = {
-            "observe_world": (Empty, lambda _r: self._observe_world()),
-            "get_forecast": (Empty, lambda _r: self._get_forecast()),
-            "list_actions": (Empty, lambda _r: self._list_actions()),
-            "simulate_plan": (SimulateRequest, self._simulate_plan),
-            "compare_plans": (CompareRequest, self._compare_plans),
-            "get_history": (HistoryRequest, self._get_history),
-            "propose_commit": (CommitRequest, self._propose_commit),
+            name: (TOOL_IO[name][0], fn) for name, fn in handlers.items()
         }
 
     # ------------------------------------------------------------------ entry point

@@ -2,7 +2,11 @@
 
 Three angles: (1) hidden futures can be tampered without changing anything the planner
 saw before they happen; (2) prompts and every tool output never name the scenario family
-(nor say seed/family/scenario) and never contain the episode seed or the config hash;
+(nor say seed/family/scenario) and never contain the episode seed or the config hash; the
+same holds for everything an MCP client receives (tool results, tool list, server info and
+instructions), which also never carries a true parameter the planning model lacks, and
+for every trace span, span event and resource attribute (which also carry no prompt or
+reply text);
 (3) structurally, the planner and the tool context cannot even receive world-side types.
 """
 
@@ -10,22 +14,28 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import json
 import re
 import typing
 from collections.abc import Iterator
 
+import anyio
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from mcp import Client
+from mcp_types import TextContent
 from pydantic import BaseModel
 
 from agents.llm_clients import HeuristicMock
 from agents.planner import LLMPlannerPolicy
 from agents.tools import DecisionContext, ToolRegistry, tool_output_json
+from mcp_server.server import build_server
+from mcp_server.session import CitySession
 from simulation.config import AgentConfig, ScenariosConfig, WorldConfig
 from simulation.runner import Episode, make_episode, run_episode
 from simulation.state import PipeFailure
-from tests.llm_helpers import planner
+from tests.llm_helpers import objective, planner
 
 SEED = 918273  # distinctive, so a leaked seed is detectable in text
 FORBIDDEN_TYPES = ("Episode", "SimState", "Exogenous", "PipeFailure", "MismatchDraw", "Noise")
@@ -130,3 +140,82 @@ def test_episode_type_is_never_passed_to_the_planner_factory() -> None:
 
     assert "Episode" not in _annotation_text(make_llm_planner)
     assert Episode.__doc__ and "never hand this to a planner" in Episode.__doc__
+
+
+# --------------------------------------------------------------------------- MCP (v0.3.3)
+
+
+def _hidden_values(ep: Episode) -> list[str]:
+    """Distinctive reprs of hidden truth: true parameters the planning model does not share,
+    and the true failure severity. Only reprs with >= 8 significant digits are kept, so a
+    match cannot be a coincidence (true parameters are often short nominal values)."""
+    true, believed = ep.params, ep.planning_model.params
+    out: list[str] = []
+    for f in dataclasses.fields(true):
+        value: object = getattr(true, f.name)
+        model: object = getattr(believed, f.name)
+        if isinstance(value, float) and value != model:
+            out.append(repr(value))
+    failure = ep.exogenous.failure
+    if failure is not None:
+        out += [repr(failure.leakage_increase), repr(failure.q_max_factor)]
+    return [s for s in out if len(s.replace("0.", "").replace(".", "")) >= 8]
+
+
+async def _play_over_mcp(client: Client) -> list[str]:
+    """A scripted MCP client: every tool at every decision, commit the better of two plans."""
+    tools = (await client.list_tools()).tools
+    info = client.server_info
+    texts = [
+        client.instructions or "",
+        json.dumps(info.model_dump(mode="json") if info else {}),
+        json.dumps([t.model_dump(mode="json") for t in tools]),
+    ]
+
+    async def call(name: str, args: dict[str, typing.Any]) -> dict[str, typing.Any]:
+        res = await client.call_tool(name, args)
+        block = res.content[0]
+        assert isinstance(block, TextContent)
+        texts.append(block.text)
+        return json.loads(block.text)
+
+    while "code" not in await call("observe_world", {}):
+        await call("get_forecast", {})
+        await call("list_actions", {})
+        await call("get_history", {"days": 30})
+        sims = [
+            await call("simulate_plan", {"plan": {"restriction": level}, "n_samples": 2})
+            for level in (0, 3)
+        ]
+        await call("compare_plans", {"plan_ids": [s["plan_id"] for s in sims]})
+        best = min(sims, key=lambda s: s["mean_score"])
+        await call("propose_commit", {"plan_id": best["plan_id"], "rationale": "lower mean"})
+    return texts
+
+
+def test_no_family_seed_hash_or_true_parameters_over_mcp(
+    world_cfg: WorldConfig, scenarios_cfg: ScenariosConfig, agent_cfg: AgentConfig
+) -> None:
+    words = [*scenarios_cfg.families, "seed", "family", "scenario"]
+    forbidden = re.compile("|".join(re.escape(w) for w in words), re.IGNORECASE)
+    seed_re = re.compile(rf"(?<![\d.]){SEED}(?!\d)")
+    checked = 0
+    for family in scenarios_cfg.families:
+        ep = make_episode(world_cfg, scenarios_cfg, family, "moderate", SEED)
+        hidden = _hidden_values(ep)
+        checked += len(hidden)
+        session = CitySession(ep, agent_cfg, world_cfg, objective(world_cfg))
+        texts = anyio.run(_play_session, session)
+        assert session.done and len(texts) > 7 * len(session.decisions)
+        for text in texts:
+            assert not forbidden.search(text), forbidden.search(text)
+            assert not seed_re.search(text)
+            assert ep.config_hash not in text
+            for value in hidden:
+                assert value not in text, value
+    assert checked, "no distinctive hidden values were checked"
+
+
+async def _play_session(session: CitySession) -> list[str]:
+    async with Client(build_server(session), raise_exceptions=True) as client:
+        return await _play_over_mcp(client)
