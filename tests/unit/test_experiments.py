@@ -5,6 +5,7 @@ and the pre-registered statistics (stratified bootstrap, exact ties, sensitivity
 from __future__ import annotations
 
 import itertools
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -21,9 +22,11 @@ from experiments.analysis import (
     IncompletePairingError,
     analyse,
     compare,
+    markdown,
     paired,
     stratified_bootstrap_ci,
 )
+from experiments.analysis import main as analysis_main
 from experiments.grid import (
     NO_ARM,
     EpisodeKey,
@@ -376,3 +379,44 @@ def test_sensitivity_drops_timed_out_pairs(experiments_cfg: ExperimentsConfig) -
     assert out["timed_out_pairs"] == [["a", 1]]
     assert out["seed_set"].startswith("dev")
     assert out["per_family"]["a"]["raw_mean"] == {"D": 3.0, "C": 2.0}
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["archived_transport_fallbacks.jsonl"],
+        ["episodes.jsonl.bak-before-archive"],
+        ["episodes.jsonl", "archived_transport_fallbacks.jsonl"],  # even alongside a live file
+    ],
+)
+def test_analysis_refuses_archives_and_backups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: list[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)  # the analysis writes results/analysis/ under the cwd
+    paths: list[str] = []
+    for name in names:
+        (tmp_path / name).write_text(json.dumps(_ep("D", "a", 0, 1.0)) + "\n")
+        paths.append(str(tmp_path / name))
+    assert analysis_main([*paths, "--name", "x", "--seeds", "dev:0"]) == 2
+    assert not (tmp_path / "results").exists()  # refused before anything is computed or written
+
+
+def test_analysis_lists_every_git_commit_in_the_input(experiments_cfg: ExperimentsConfig) -> None:
+    """All lines count, including ones outside the analysed pairs (here: A+ and a B line)."""
+    v1, v2 = {"git_commit": "aaa", "git_dirty": False}, {"git_commit": "bbb", "git_dirty": False}
+    eps = [
+        _ep("D", "a", 0, 1.0, **v1),
+        _ep("D", "a", 1, 1.0, **v2),
+        _ep("C", "a", 0, 2.0, **v1),
+        _ep("C", "a", 1, 2.0, **v1),
+        _ep("A+", "a", 0, 2.0, git_commit="ccc", git_dirty=True),
+        _ep("B", "a", 0, 2.0, **v2),
+    ]
+    out = analyse(eps, experiments_cfg, ["a"], "m", "moderate", 100, [0, 1], ref={"a": 1.0})
+    assert out["input_code_versions"] == [
+        {"git_commit": "aaa", "lines": 3, "dirty_lines": 0},
+        {"git_commit": "bbb", "lines": 2, "dirty_lines": 0},
+        {"git_commit": "ccc", "lines": 1, "dirty_lines": 1},
+    ]
+    text = markdown(out)
+    assert "`aaa`: 3 lines, 0 from a dirty tree" in text and "`ccc`: 1 lines, 1 from" in text

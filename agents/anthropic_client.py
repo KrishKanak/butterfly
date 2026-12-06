@@ -35,8 +35,10 @@ SPEC §8.2). Configuration, authentication, permission and billing errors raise
 ``HostedBackendFatalError`` and stop the run: falling back to A+ on every call would silently
 corrupt the results. HTTP 400 (also a reached spend limit), 401, 402 (insufficient credit) and
 403, and any ``billing_error``/``authentication_error``/``permission_error`` body, are fatal on
-the first attempt even if the server sends ``x-should-retry: true``. A call that ends with HTTP
-429 on every attempt (including giving up on a too-long ``retry-after``) also stops the run.
+the first attempt even if the server sends ``x-should-retry: true``. A call whose every attempt
+was a transport failure - HTTP 429 (including giving up on a too-long ``retry-after``), a
+timeout or a lost connection, in any mix - also stops the run. Only calls with at least one
+5xx/408/409 among their failed attempts still reach the planner's retry and A+ fallback.
 """
 
 from __future__ import annotations
@@ -71,7 +73,8 @@ _TRANSIENT_STATUS = frozenset({408, 409, 429})
 # authentication (401), billing / insufficient credit (402), permission (403). Retrying these
 # would turn every call into an A+ fallback and silently corrupt the run.
 _FATAL_STATUS = frozenset({400, 401, 402, 403})
-# A call whose every attempt got this status stops the run instead of falling back to A+.
+# A call whose every attempt was a transport failure - this status, a timeout or a lost
+# connection, in any mix - stops the run instead of falling back to A+.
 _RATE_LIMITED = 429
 # Always fatal at any status (e.g. a billing error sent with 429).
 _FATAL_ERROR_TYPES = frozenset({"billing_error", "authentication_error", "permission_error"})
@@ -236,11 +239,12 @@ class AnthropicClient:
             )
             if wait is None:
                 tried = f"after {len(attempts)} attempt{'s' * (len(attempts) > 1)}"
-                if all(a.status == _RATE_LIMITED for a in attempts):
-                    # Rate limited to the end: stop (resumable) rather than fall back to A+,
-                    # which would put transport-caused decisions into D episodes.
+                if all(_transport_failure(a) for a in attempts):
+                    # Rate limited or unreachable to the end: stop (resumable) rather than
+                    # fall back to A+, which would put transport-caused decisions into D.
+                    kinds = ", ".join(sorted({_failure_kind(a) for a in attempts}))
                     raise HostedBackendFatalError(
-                        f"rate limited: HTTP 429 on every attempt {tried} "
+                        f"transport failure: every attempt failed ({kinds}) {tried} "
                         f"(last request {request_id}); rerun the same command to resume"
                     )
                 raise LLMClientError(
@@ -331,6 +335,15 @@ class AnthropicClient:
 
 def _transient(status: int) -> bool:
     return status in _TRANSIENT_STATUS or status >= 500
+
+
+def _transport_failure(attempt: Attempt) -> bool:
+    """A failure of the link, not of the request: timeout, lost connection or HTTP 429."""
+    return attempt.outcome in ("timeout", "connection_error") or attempt.status == _RATE_LIMITED
+
+
+def _failure_kind(attempt: Attempt) -> str:
+    return f"HTTP {attempt.status}" if attempt.status is not None else attempt.outcome
 
 
 def _always_fatal(exc: anthropic.APIStatusError) -> bool:

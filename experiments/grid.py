@@ -12,6 +12,7 @@ Variant = Literal["A", "A+", "B", "C", "C*", "D"]
 VARIANTS: tuple[Variant, ...] = ("A", "A+", "B", "C", "C*", "D")
 LLM_VARIANTS: frozenset[str] = frozenset({"B", "D"})
 NO_ARM = "-"  # the arm of a variant without an LLM
+EPISODES_FILE = "episodes.jsonl"  # a run's live results; the only file the analysis reads
 
 
 class HeldOutSeedsNotAllowedError(ValueError):

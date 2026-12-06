@@ -18,7 +18,8 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
-from collections import defaultdict
+import sys
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,7 +28,14 @@ from typing import Any
 import numpy as np
 
 from counterfactual.evaluate import Objective
-from experiments.grid import LLM_VARIANTS, NO_ARM, EpisodeKey, held_out_seeds, parse_seeds
+from experiments.grid import (
+    EPISODES_FILE,
+    LLM_VARIANTS,
+    NO_ARM,
+    EpisodeKey,
+    held_out_seeds,
+    parse_seeds,
+)
 from experiments.policies import rule_controller
 from simulation.config import (
     AnalysisConfig,
@@ -251,6 +259,7 @@ def analyse(
         "config": cfg.model_dump(),
         "d_decision_config_hash": hashes,
         "git_commits": sorted({str(e.get("git_commit")) for e in [*d.values(), *c.values()]}),
+        "input_code_versions": code_versions(episodes),
         "a_reference": {"seeds": list(exp.seeds.dev), "mean_raw_by_family": ref},
         "unpaired": [list(p) for p in missing],
         "primary": primary.as_dict(),
@@ -314,6 +323,18 @@ def llm_rates(
     return rows
 
 
+def code_versions(episodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every git commit in the input files (all lines, not only the analysed pairs), with
+    its line count and how many of those lines came from a dirty tree."""
+    lines: Counter[str] = Counter()
+    dirty: Counter[str] = Counter()
+    for e in episodes:
+        commit = str(e.get("git_commit"))
+        lines[commit] += 1
+        dirty[commit] += bool(e.get("git_dirty"))
+    return [{"git_commit": k, "lines": lines[k], "dirty_lines": dirty[k]} for k in sorted(lines)]
+
+
 # --------------------------------------------------------------------------- report
 
 
@@ -348,6 +369,11 @@ def markdown(result: dict[str, Any]) -> str:
             f"{raw['D']:.4f} | {raw['C']:.4f} | {_fmt(raw.get('A+'))} | "
             f"{norm['D']:.3f} | {norm['C']:.3f} | {_fmt(norm.get('A+'), 3)} |"
         )
+    lines += ["", "Code versions in the input files (every line):", ""]
+    lines += [
+        f"- `{v['git_commit']}`: {v['lines']} lines, {v['dirty_lines']} from a dirty tree"
+        for v in result["input_code_versions"]
+    ]
     return "\n".join(lines)
 
 
@@ -373,6 +399,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--budget", type=int, default=None, help="default: the configured budget")
     ap.add_argument("--allow-incomplete", action="store_true", help="pilots only")
     args = ap.parse_args(argv)
+    wrong = [str(p) for p in args.episodes if p.name != EPISODES_FILE]
+    if wrong:
+        # Archives (archived_*.jsonl) and backups next to a run's results must never be
+        # analysed by mistake: only a run's live episodes file is accepted.
+        print(f"error: only {EPISODES_FILE} files can be analysed; got {wrong}", file=sys.stderr)
+        return 2
     exp, scen, agent = load_experiments(), load_scenarios(), load_agent()
     result = analyse(
         load(args.episodes),

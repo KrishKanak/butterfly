@@ -329,12 +329,12 @@ def test_config_auth_and_permission_errors_stop_the_run(
     assert FAKE_KEY not in str(info.value)
 
 
-def test_connection_error_goes_to_the_planner_retry(agent_cfg: AgentConfig) -> None:
+def test_connection_error_on_every_attempt_stops_the_run(agent_cfg: AgentConfig) -> None:
     def broken(request: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectError("down", request=request)
 
     client, _ = _client(agent_cfg, broken)
-    with pytest.raises(LLMClientError, match="connection"):
+    with pytest.raises(HostedBackendFatalError, match=r"transport failure.*connection_error"):
         client.complete(_request())
 
 
@@ -662,10 +662,14 @@ def test_long_retry_after_gives_up_instead_of_waiting(agent_cfg: AgentConfig) ->
 # ------------------------------------------------- rate limited to the end: stop the run
 
 
+def _refused() -> Exception:
+    return httpx2.ConnectError("unreachable")
+
+
 def test_429_on_every_attempt_stops_the_run(agent_cfg: AgentConfig) -> None:
     api = Steps([(429, _BUSY, NO_HEADERS)] * 3 + [(200, _message(b_commit(3)), NO_HEADERS)])
     client, meter, slept = _retrying_client(agent_cfg, api)
-    with pytest.raises(HostedBackendFatalError, match=r"HTTP 429 on every attempt after 3"):
+    with pytest.raises(HostedBackendFatalError, match=r"failed \(HTTP 429\) after 3 attempts"):
         client.complete(_request())
     assert api.n == 3 and len(slept) == 2  # all attempts made, then stop (no 4th call)
     assert meter.spent_usd == 0.0 and meter.unconfirmed_usd == 0.0 and meter.reserved_usd == 0.0
@@ -676,39 +680,87 @@ def test_429_with_a_too_long_retry_after_stops_the_run_without_waiting(
 ) -> None:
     api = Steps([(429, _BUSY, {"retry-after": "600"})])
     client, _, slept = _retrying_client(agent_cfg, api)
-    with pytest.raises(HostedBackendFatalError, match=r"HTTP 429 on every attempt after 1"):
+    with pytest.raises(HostedBackendFatalError, match=r"failed \(HTTP 429\) after 1 attempt "):
         client.complete(_request())
     assert slept == [] and api.n == 1
 
 
-def test_429_then_success_is_a_normal_call(agent_cfg: AgentConfig) -> None:
-    api = Steps([(429, _BUSY, NO_HEADERS)] * 2 + [(200, _message(b_commit(3)), NO_HEADERS)])
+def test_network_outage_stops_the_run(agent_cfg: AgentConfig) -> None:
+    """The grid-v04 outage pattern: the call in flight times out, then the link is down."""
+    api = Steps([_timeout(), _refused(), _refused(), (200, _message(b_commit(3)), NO_HEADERS)])
+    client, meter, _ = _retrying_client(agent_cfg, api)
+    with pytest.raises(
+        HostedBackendFatalError, match=r"failed \(connection_error, timeout\) after 3 attempts"
+    ):
+        client.complete(_request())
+    assert api.n == 3 and meter.reserved_usd == 0.0
+    assert meter.unconfirmed_usd > 0  # billing of the timed-out attempt is still unknown
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [_refused(), _refused(), _refused()],
+        [_timeout(), _timeout(), _timeout()],
+        [_timeout(), (429, _BUSY, NO_HEADERS), _refused()],
+    ],
+    ids=["all-connection", "all-timeout", "mixed-transport"],
+)
+def test_transport_failure_on_every_attempt_stops_the_run(
+    agent_cfg: AgentConfig, steps: list[Step]
+) -> None:
+    api = Steps(steps)
     client, _, _ = _retrying_client(agent_cfg, api)
+    with pytest.raises(HostedBackendFatalError, match="transport failure"):
+        client.complete(_request())
+    assert api.n == 3
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [(429, _BUSY, NO_HEADERS)] * 2 + [(200, _message(b_commit(3)), NO_HEADERS)],
+        [_timeout(), _refused(), (200, _message(b_commit(3)), NO_HEADERS)],
+    ],
+    ids=["429-then-ok", "outage-then-ok"],
+)
+def test_transport_failures_then_success_is_a_normal_call(
+    agent_cfg: AgentConfig, steps: list[Step]
+) -> None:
+    client, _, _ = _retrying_client(agent_cfg, Steps(steps))
     response = client.complete(_request())
-    assert [a.outcome for a in response.attempts] == ["http_error", "http_error", "ok"]
+    assert [a.outcome for a in response.attempts][-1] == "ok" and len(response.attempts) == 3
 
 
-def test_mixed_failures_ending_in_429_still_go_to_the_planner_retry(
+def test_a_server_error_among_the_attempts_keeps_the_planner_retry(
     agent_cfg: AgentConfig,
 ) -> None:
-    """The rule is 'every attempt got 429'; a timeout or 5xx among them keeps the old path."""
-    api = Steps([_timeout(), (429, _BUSY, NO_HEADERS), (429, _BUSY, NO_HEADERS)])
+    """Only calls failed purely by transport stop the run; a 5xx keeps the old path."""
+    api = Steps([_timeout(), (503, _BUSY, NO_HEADERS), _refused()])
     client, _, _ = _retrying_client(agent_cfg, api)
-    with pytest.raises(LLMClientError, match=r"HTTP 429\) after 3 attempts$"):
+    with pytest.raises(LLMClientError, match=r"after 3 attempts$"):
         client.complete(_request())
 
 
-def test_rate_limited_call_reaches_the_planner_as_a_stop_not_a_fallback(
-    agent_cfg: AgentConfig, world_cfg: WorldConfig, scenarios_cfg: ScenariosConfig
+@pytest.mark.parametrize(
+    "steps",
+    [[(429, _BUSY, NO_HEADERS)] * 3, [_timeout(), _refused(), _refused()]],
+    ids=["rate-limited", "outage"],
+)
+def test_transport_failure_reaches_the_planner_as_a_stop_not_a_fallback(
+    agent_cfg: AgentConfig,
+    world_cfg: WorldConfig,
+    scenarios_cfg: ScenariosConfig,
+    steps: list[Step],
 ) -> None:
-    """Through the real planner: D gets 429 on every attempt of its first call. The error
-    propagates out of decide() (the harness stops the run); no A+ fallback is recorded."""
-    api = Steps([(429, _BUSY, NO_HEADERS)] * 3)
+    """Through the real planner: D's first call fails on every attempt. The error propagates
+    out of decide() (the harness stops the run); no A+ fallback is recorded."""
+    api = Steps(steps)
     agent = _hosted_agent(agent_cfg)
     client, _, _ = _retrying_client(agent, api)
     ep = make_episode(world_cfg, scenarios_cfg, "drought", "moderate", 0)
     pol = planner(ep, "D", client, agent, world_cfg)
-    with pytest.raises(HostedBackendFatalError, match="HTTP 429"):
+    with pytest.raises(HostedBackendFatalError, match="transport failure"):
         pol.decide(first_obs(ep))
     assert pol.records == [] and api.n == 3
 

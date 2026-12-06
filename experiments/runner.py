@@ -30,7 +30,7 @@ from agents.costs import CostCapReachedError, CostMeter
 from agents.llm_clients import LLMClient
 from agents.planner import LLMPlannerPolicy
 from counterfactual.evaluate import Objective
-from experiments.grid import LLM_VARIANTS, EpisodeKey
+from experiments.grid import EPISODES_FILE, LLM_VARIANTS, EpisodeKey
 from experiments.policies import make_policy, with_budget
 from experiments.records import base_record, llm_fields
 from simulation.config import (
@@ -70,7 +70,7 @@ class RunStore:
 
     @property
     def episodes_path(self) -> Path:
-        return self.dir / "episodes.jsonl"
+        return self.dir / EPISODES_FILE
 
     @property
     def ledger_path(self) -> Path:
