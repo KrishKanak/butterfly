@@ -3,7 +3,7 @@
 Counterfactual intelligence engine: an LLM planning agent for a simulated city water system.
 `SPEC.md` is the source of truth; `CLAUDE.md` holds working rules.
 
-**Status:** Phase 3c on branch `phase-3c` (spec v0.3.3): MCP server over stdio sharing the one tool registry (`mcp_server/`), a two-layer MCP parity test, and OpenTelemetry tracing (one trace per decision; `telemetry/`). Phase 3b added the hosted LLM backend (Anthropic API): primary configuration `claude-sonnet-5-5`, thinking off; `claude-haiku-5-5` is the secondary arm. Dev-seed pilots only; no test seeds used. Next: Phase 4 (experiment harness). Phase 2 finding: a family-blind static rule (Variant A+: restriction 3 + emergency repair on failure) outperforms C* out of sample.
+**Status:** Phase 4 on branch `phase-4` (spec v0.4): experiment harness (`experiments/`: parallel, resumable, cost-capped runs with a per-episode time limit), the pre-registered primary analysis (`experiments/analysis.py`, committed before any test seed), explicit logged request attempts with a 45 s timeout, and CI evals on cached dev-seed responses. Phase 3c added the MCP server over stdio and OpenTelemetry tracing; Phase 3b the hosted backend (primary `claude-sonnet-5-5`, thinking off; secondary `claude-haiku-5-5`). Dev-seed pilots only; no test seeds used yet. Phase 2 finding: a family-blind static rule (Variant A+: restriction 3 + emergency repair on failure) outperforms C* out of sample.
 
 Hosted runs need `ANTHROPIC_API_KEY` in the environment or in a git-ignored `.env` (see `.env.example`); the key is never printed or logged. Every hosted command prints a cost estimate and makes no calls without `--yes`.
 
@@ -26,6 +26,12 @@ python -m mcp_server --family drought --seed 0 --trace   # MCP server over stdio
 python -m scripts.demo_mcp_episode --family drought --seed 0 --trace  # scripted client plays a full episode over stdio
 python -m scripts.replay_hosted --run-id pilot-3b3 --variant D --trace results/replay_3c/x  # $0 cached replay + timing
 python -m scripts.check_prompt_rounding --run-id pilot-3b3   # can 4-significant-digit prompts hide a difference? ($0)
+pytest tests/evals                                    # agent evals on the committed cached responses ($0, no network)
+python -m experiments.run --run-id smoke --variants A A+ B C D --arms mock --seeds dev:1-2  # mock grid slice (~30 s)
+python -m experiments.run --run-id <id> --variants B D --arms claude-sonnet-5-5 --seeds dev:1-2 \
+    --estimate-from results/hosted/pilot-3b3/episodes.jsonl --cost-cap 3   # prints the estimate; add --yes to run
+python -m experiments.analysis results/experiments/<id>/episodes.jsonl --name <id> --seeds dev:1-2 \
+    --arm claude-sonnet-5-5   # D vs C (dev seeds are labelled "not results"; test seeds need approval)
 ```
 
 Layout: `config/` (YAML, units in comments) · `simulation/` (engine, actions, scenarios,
