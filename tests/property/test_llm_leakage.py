@@ -20,11 +20,14 @@ import typing
 from collections.abc import Iterator
 
 import anyio
+import mcp.shared._otel as mcp_otel
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from mcp import Client
 from mcp_types import TextContent
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel
 
 from agents.llm_clients import HeuristicMock
@@ -35,6 +38,7 @@ from mcp_server.session import CitySession
 from simulation.config import AgentConfig, ScenariosConfig, WorldConfig
 from simulation.runner import Episode, make_episode, run_episode
 from simulation.state import PipeFailure
+from telemetry import tracing
 from tests.llm_helpers import objective, planner
 
 SEED = 918273  # distinctive, so a leaked seed is detectable in text
@@ -219,3 +223,75 @@ def test_no_family_seed_hash_or_true_parameters_over_mcp(
 async def _play_session(session: CitySession) -> list[str]:
     async with Client(build_server(session), raise_exceptions=True) as client:
         return await _play_over_mcp(client)
+
+
+# --------------------------------------------------------------------------- traces (v0.3.3)
+
+
+def _span_texts(spans: typing.Sequence[ReadableSpan]) -> list[str]:
+    """Every name, attribute (key and value), event and resource attribute of ``spans``."""
+    out: list[str] = []
+    for s in spans:
+        out.append(s.name)
+        out += [f"{k}={v}" for k, v in (s.attributes or {}).items()]
+        for e in s.events:
+            out.append(e.name)
+            out += [f"{k}={v}" for k, v in (e.attributes or {}).items()]
+        out += [f"{k}={v}" for k, v in s.resource.attributes.items()]
+    return out
+
+
+def test_no_family_seed_hash_true_parameters_or_prompt_text_in_traces(
+    world_cfg: WorldConfig,
+    scenarios_cfg: ScenariosConfig,
+    agent_cfg: AgentConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    words = [*scenarios_cfg.families, "seed", "family", "scenario"]
+    forbidden = re.compile("|".join(re.escape(w) for w in words), re.IGNORECASE)
+    seed_re = re.compile(rf"(?<![\d.]){SEED}(?!\d)")
+    exporter = InMemorySpanExporter()
+    provider = tracing.configure(exporter, resource={"butterfly.run.id": "leak-test"})
+    # The MCP SDK's own request spans (gen_ai.tool.name etc.) go to the same exporter.
+    monkeypatch.setattr(mcp_otel, "_tracer", provider.get_tracer("mcp-python-sdk"))
+    try:
+        checked = 0
+        for family in scenarios_cfg.families:
+            ep = make_episode(world_cfg, scenarios_cfg, family, "moderate", SEED)
+            hidden = _hidden_values(ep)
+            checked += len(hidden)
+            messages: list[str] = []
+            for variant in ("B", "D"):
+                mock = HeuristicMock()
+                pol = planner(ep, variant, mock, agent_cfg, world_cfg)
+                with tracing.episode_scope("ep-0"):
+                    run_episode(ep, pol)
+                messages += [m.content for r in mock.requests for m in r.messages]
+                messages += [
+                    m.content
+                    for r in pol.records
+                    for m in (r.transcript or [])
+                    if m.role == "assistant"
+                ]
+            session = CitySession(ep, agent_cfg, world_cfg, objective(world_cfg), episode_id="ep-1")
+            anyio.run(_play_session, session)
+            spans = exporter.get_finished_spans()
+            assert any(s.name.startswith("chat ") for s in spans)
+            assert any(_is_sdk_span(s) for s in spans), "MCP SDK spans were not captured"
+            snippets = {m.strip()[:40] for m in messages if len(m.strip()) >= 40}
+            for text in _span_texts(spans):
+                assert not forbidden.search(text), (text, forbidden.search(text))
+                assert not seed_re.search(text), text
+                assert ep.config_hash not in text
+                for value in hidden:
+                    assert value not in text, value
+                for snippet in snippets:
+                    assert snippet not in text, snippet
+            exporter.clear()
+        assert checked
+    finally:
+        tracing.shutdown()
+
+
+def _is_sdk_span(span: ReadableSpan) -> bool:
+    return any(k.startswith("mcp.") for k in (span.attributes or {}))

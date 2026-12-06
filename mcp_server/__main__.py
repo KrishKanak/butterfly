@@ -22,6 +22,7 @@ from mcp_server.server import build_server
 from mcp_server.session import CitySession
 from simulation.config import load_agent, load_experiments, load_scenarios, load_world
 from simulation.runner import make_episode
+from telemetry import tracing
 
 
 def make_session(family: str, seed: int, mismatch: str | None, log_dir: Path | None) -> CitySession:
@@ -36,7 +37,8 @@ def make_session(family: str, seed: int, mismatch: str | None, log_dir: Path | N
         raise ValueError(f"unknown mismatch level {level!r}")
     ep = make_episode(world, scen, family, level, seed)
     objective = Objective.from_config(world, exp.objective)
-    return CitySession(ep, agent, world, objective, log_dir)
+    episode_id = log_dir.name if log_dir is not None else "mcp"  # a timestamp, not family/seed
+    return CitySession(ep, agent, world, objective, log_dir, episode_id)
 
 
 async def serve(session: CitySession) -> None:
@@ -46,6 +48,7 @@ async def serve(session: CitySession) -> None:
             await server.run(read, write, server.create_initialization_options())
     finally:
         session.close()
+        tracing.shutdown()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -55,10 +58,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--mismatch", default=None, help="default: the primary mismatch level")
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     ap.add_argument("--log-dir", type=Path, default=Path("results/mcp") / stamp)
+    ap.add_argument("--trace", action="store_true", help="write spans to <log-dir>/traces.jsonl")
     args = ap.parse_args(argv)
+    if args.trace:  # before the session opens its first decision; global too, so the
+        # MCP SDK's request spans are exported as well
+        tracing.configure_jsonl(args.log_dir / "traces.jsonl", set_global=True)
     try:
         session = make_session(args.family, args.seed, args.mismatch, args.log_dir)
     except ValueError as exc:
+        tracing.shutdown()
         print(f"error: {exc}", file=sys.stderr)
         return 2
     anyio.run(serve, session)

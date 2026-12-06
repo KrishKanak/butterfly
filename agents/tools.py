@@ -57,6 +57,7 @@ from simulation.forecast import Forecast, ForecastModel, observed_demand_index
 from simulation.mismatch import PlanningModel
 from simulation.replan import Policy, ReplanRule
 from simulation.state import Observation
+from telemetry import tracing
 
 TOOL_NAMES = (
     "observe_world",
@@ -215,18 +216,29 @@ class ToolRegistry:
     # ------------------------------------------------------------------ entry point
 
     def call(self, name: str, args: Mapping[str, Any] | None = None) -> BaseModel:
-        """Validate, authorize, run and log one tool call. Returns the output or a ToolError."""
-        before = self.budget.used
-        out = self._call(name, dict(args or {}))
-        err = out.code if isinstance(out, ToolError) else None
-        self.calls.append(
-            ToolCallRecord(
+        """Validate, authorize, run and log one tool call. Returns the output or a ToolError.
+
+        Traced as an ``execute_tool`` span (no-op unless tracing is configured)."""
+        with tracing.tool_span(name) as span:
+            before = self.budget.used
+            out = self._call(name, dict(args or {}))
+            err = out.code if isinstance(out, ToolError) else None
+            record = ToolCallRecord(
                 name=name,
                 ok=err is None,
                 error_code=err,
                 rollouts_charged=self.budget.used - before,
             )
-        )
+            self.calls.append(record)
+            span.set_attributes(
+                {
+                    "butterfly.tool.ok": record.ok,
+                    "butterfly.rollouts.charged": record.rollouts_charged,
+                    "butterfly.tool.call_index": len(self.calls) - 1,
+                }
+            )
+            if err is not None:
+                span.set_attribute("butterfly.tool.error_code", err)
         return out
 
     def _call(self, name: str, args: dict[str, Any]) -> BaseModel:

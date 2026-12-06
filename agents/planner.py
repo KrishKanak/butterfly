@@ -28,6 +28,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, TypeVar
 
+from opentelemetry.trace import Span
+from opentelemetry.util.types import AttributeValue
 from pydantic import BaseModel, ValidationError
 
 from agents.baselines import make_a_plus
@@ -67,6 +69,7 @@ from simulation.forecast import Forecaster, ForecastModel
 from simulation.mismatch import PlanningModel
 from simulation.replan import Policy, ReplanRule
 from simulation.state import Observation
+from telemetry import tracing
 
 T = TypeVar("T")
 M = TypeVar("M", bound=BaseModel)
@@ -139,6 +142,7 @@ class LLMPlannerPolicy:
             )
         )
         self.records: list[DecisionRecord] = []
+        self._decision_span: Span | None = None
 
     # ------------------------------------------------------------------ Policy
 
@@ -152,10 +156,34 @@ class LLMPlannerPolicy:
         only planner-observable quantities, so this is the feedback a real operator gets.
         """
         self._memory.on_gate_verdict(day, accepted, reason)
+        if self._decision_span is not None:
+            tracing.record_gate_verdict(self._decision_span, day, accepted, reason)
         update = {"gate_accepted": accepted, "gate_reason": reason}
         self.records[-1] = self.records[-1].model_copy(update=update)
 
     def decide(self, obs: Observation) -> Sequence[Action]:
+        """One decision, traced as its own trace (``invoke_agent``; no-op unless configured)."""
+        extra = {tracing.GEN_AI_REQUEST_MODEL: self._llm.model}
+        span = tracing.start_decision(self.variant, obs.day, "in_process", extra)
+        self._decision_span = span
+        with tracing.activate(span, end_on_exit=True):
+            actions = self._decide(obs)
+            rec = self.records[-1]
+            span.set_attributes(
+                tracing.decision_outcome(
+                    source=rec.source,
+                    plan_id=rec.plan_id,
+                    rollouts_used=rec.rollouts_used,
+                    rollout_budget=rec.rollout_budget,
+                    tool_calls=len(rec.tool_calls),
+                    llm_calls=len(rec.llm_calls),
+                    retries=rec.retries,
+                    fallback_reason=rec.fallback_reason,
+                )
+            )
+        return actions
+
+    def _decide(self, obs: Observation) -> Sequence[Action]:
         registry = self._memory.registry(obs)
         run = _Run(registry, [])
         try:
@@ -385,33 +413,38 @@ class LLMPlannerPolicy:
             if len(run.llm_calls) >= llm.max_llm_calls_per_decision:
                 raise _FallbackError("LLM call limit reached")
             request = self._request(run, output)
-            error: str | None = None
-            runaway = False
-            result: T | None = None
-            text = ""
-            billed: LLMResponse | None = None  # what to account tokens and cost from
-            try:
-                response = self._client.complete(request)
-                billed = response
-            except LLMClientError as exc:
-                response, error = None, f"backend error: {exc}"
-                billed = exc.response
-                if billed is not None and billed.stop_reason == "max_tokens":
-                    runaway = True
-                    error = f"cut off at {request.max_tokens} tokens"
-            if response is not None:
-                text = response.text
-                run.messages.append(ChatMessage("assistant", text))
+            hosted = llm.backend == "hosted"
+            provider = tracing.PROVIDER_ANTHROPIC if hosted else tracing.PROVIDER_MOCK
+            stage = output.__name__
+            with tracing.chat_span(provider, request.model, request.max_tokens, stage) as span:
+                error: str | None = None
+                runaway = False
+                result: T | None = None
+                text = ""
+                billed: LLMResponse | None = None  # what to account tokens and cost from
                 try:
-                    parsed = output.model_validate_json(_strip_fence(text))
-                    result = accept(parsed)
-                except ValidationError as exc:
-                    error = _validation_message(exc)
-                    runaway = _rationale_too_long(exc)
-                except InvalidOutputError as exc:
-                    error = str(exc)
-            record = _call_record(output.__name__, request, billed, text, error)
-            run.llm_calls.append(record.model_copy(update={"runaway": runaway}))
+                    response = self._client.complete(request)
+                    billed = response
+                except LLMClientError as exc:
+                    response, error = None, f"backend error: {exc}"
+                    billed = exc.response
+                    if billed is not None and billed.stop_reason == "max_tokens":
+                        runaway = True
+                        error = f"cut off at {request.max_tokens} tokens"
+                if response is not None:
+                    text = response.text
+                    run.messages.append(ChatMessage("assistant", text))
+                    try:
+                        parsed = output.model_validate_json(_strip_fence(text))
+                        result = accept(parsed)
+                    except ValidationError as exc:
+                        error = _validation_message(exc)
+                        runaway = _rationale_too_long(exc)
+                    except InvalidOutputError as exc:
+                        error = str(exc)
+                record = _call_record(output.__name__, request, billed, text, error)
+                run.llm_calls.append(record.model_copy(update={"runaway": runaway}))
+                span.set_attributes(_chat_attributes(run.llm_calls[-1]))
             if error is None:
                 return result  # type: ignore[return-value]  # set whenever error is None
             if run.retries >= llm.max_retries:
@@ -449,6 +482,36 @@ def _call_record(
         stop_reason=billed.stop_reason if billed else None,
         request_id=None if billed is None or billed.cached else billed.request_id,
     )
+
+
+def _chat_attributes(rec: LLMCallRecord) -> dict[str, AttributeValue]:
+    """An LLM call's span attributes: tokens, finish reason, validity. Never prompt or reply
+    text (the transcript lives in the decision record)."""
+    attrs: dict[str, AttributeValue] = {
+        tracing.GEN_AI_USAGE_INPUT_TOKENS: rec.prompt_tokens,
+        tracing.GEN_AI_USAGE_OUTPUT_TOKENS: rec.completion_tokens,
+        tracing.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS: rec.cache_read_tokens,
+        tracing.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS: rec.cache_write_tokens,
+        tracing.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS: rec.thinking_tokens,
+        "butterfly.llm.valid": rec.valid,
+        "butterfly.llm.cached": rec.cached,
+        "butterfly.llm.runaway": rec.runaway,
+        "butterfly.llm.tokens_estimated": rec.tokens_estimated,
+        "butterfly.llm.thinking_on": rec.thinking_on,
+        "butterfly.llm.cost_usd": rec.cost_usd,
+        "butterfly.llm.prompt_hash": rec.prompt_hash,
+    }
+    if rec.served_model is not None:
+        attrs[tracing.GEN_AI_RESPONSE_MODEL] = rec.served_model
+    if rec.request_id is not None:
+        attrs[tracing.GEN_AI_RESPONSE_ID] = rec.request_id
+    if rec.stop_reason is not None:
+        attrs[tracing.GEN_AI_RESPONSE_FINISH_REASONS] = [rec.stop_reason]
+    if rec.latency_s is not None:
+        attrs["butterfly.llm.latency_s"] = rec.latency_s
+    if rec.error is not None:
+        attrs["butterfly.llm.error"] = rec.error
+    return attrs
 
 
 def _rationale_too_long(exc: ValidationError) -> bool:

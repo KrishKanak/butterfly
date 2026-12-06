@@ -34,6 +34,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from opentelemetry.trace import Span
 from pydantic import BaseModel, ConfigDict
 
 from agents.baselines import make_a_plus
@@ -45,6 +46,7 @@ from simulation.actions import Action
 from simulation.config import AgentConfig, WorldConfig
 from simulation.forecast import Forecaster
 from simulation.runner import DecisionPoint, Episode, EpisodeStepper
+from telemetry import tracing
 
 CALL_LIMIT_REASON = "tool call limit reached without an accepted commit"
 REJECTED_COMMITS_REASON = "propose_commit rejected more often than the retry allowance"
@@ -82,8 +84,12 @@ class CitySession:
         world: WorldConfig,
         objective: Objective,
         log_dir: Path | None = None,
+        episode_id: str = "mcp",
     ) -> None:
+        """``episode_id`` tags this session's traces; it must not reveal family or seed."""
         self._ep = ep
+        self._episode_id = episode_id
+        self._span: Span | None = None
         self._objective = objective
         self._stepper = EpisodeStepper(ep)
         self._memory = DecisionMemory(
@@ -135,7 +141,8 @@ class CitySession:
         reg, point = self._registry, self._point
         if reg is None or point is None:
             return ToolError(tool=name, code="episode_over", message="the episode has ended")
-        out = reg.call(name, args)
+        with tracing.activate(self._span_or_raise(), end_on_exit=False):
+            out = reg.call(name, args)
         if reg.committed is not None:
             plan = reg.committed
             self._close(point, reg, plan.actions(), "llm", plan.plan_id, None)
@@ -168,7 +175,11 @@ class CitySession:
         return out
 
     def close(self) -> None:
-        """End the session: write the summary (``incomplete`` if a decision is open)."""
+        """End the session: an open decision's span is ended as open, the summary written."""
+        if self._span is not None:
+            self._span.set_attribute("butterfly.decision.open", True)
+            self._span.end()
+            self._span = None
         self.write_summary()
 
     def write_summary(self) -> None:
@@ -191,6 +202,22 @@ class CitySession:
         self._memory.record_decision(point.day, plan_id, source)
         verdict = self._stepper.apply(actions)
         self._memory.on_gate_verdict(point.day, verdict.accepted, verdict.reason)
+        span = self._span_or_raise()
+        span.set_attributes(
+            tracing.decision_outcome(
+                source=source,
+                plan_id=plan_id,
+                rollouts_used=reg.budget.used,
+                rollout_budget=reg.ctx.rollout_budget,
+                tool_calls=len(reg.calls),
+                llm_calls=0,  # the client's model calls are not visible to the server
+                retries=0,
+                fallback_reason=fallback_reason,
+            )
+        )
+        span.end()
+        tracing.record_gate_verdict(span, point.day, verdict.accepted, verdict.reason)
+        self._span = None
         decision = SessionDecision(
             day=point.day,
             replan_reason=point.reason,
@@ -220,7 +247,15 @@ class CitySession:
             self._registry = None
             self.write_summary()
             return
-        self._registry = self._memory.registry(self._point.obs)
+        extra = {tracing.EPISODE_ID: self._episode_id}
+        self._span = tracing.start_decision("D", self._point.day, "mcp", extra)
+        with tracing.activate(self._span, end_on_exit=False):
+            self._registry = self._memory.registry(self._point.obs)
+
+    def _span_or_raise(self) -> Span:
+        if self._span is None:
+            raise RuntimeError("no decision is open")
+        return self._span
 
 
 def _jsonable(value: object) -> object:
