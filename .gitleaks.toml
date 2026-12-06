@@ -1,0 +1,14 @@
+# gitleaks configuration: the default rules, plus one narrow exception.
+[extend]
+useDefault = true
+
+# The CI eval fixture stores response-cache keys: sha256 hex digests of (prompt hash, model,
+# params), not credentials. Only the generic-api-key rule, only that file, and only a 64-hex
+# value under "key" are exempt; every other rule and pattern still applies to the file.
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''^tests/evals/fixtures/responses\.jsonl$''']
+regexTarget = "match"
+regexes = ['''^key": "[0-9a-f]{64}"$''']

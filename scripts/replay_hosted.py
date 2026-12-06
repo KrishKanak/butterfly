@@ -92,8 +92,11 @@ def same_decision_config(agent: AgentConfig, entry: dict[str, Any]) -> bool:
     return legacy_agent_config_hash(agent) == entry["agent_config_hash"]
 
 
-def replay(entry: dict[str, Any], episode_id: str | None = None) -> Replay:
-    """Re-run one recorded episode from the cache and check it reproduces exactly."""
+def replay(
+    entry: dict[str, Any], episode_id: str | None = None, cache: ResponseCache | None = None
+) -> Replay:
+    """Re-run one recorded episode from the cache (default: the configured response cache)
+    and check it reproduces exactly."""
     world, scen, exp = load_world(), load_scenarios(), load_experiments()
     _, model, thinking = parse_arm(entry["arm"])
     agent = hosted_agent(load_agent(), model, thinking)
@@ -106,7 +109,8 @@ def replay(entry: dict[str, Any], episode_id: str | None = None) -> Replay:
     ep = make_episode(world, scen, entry["family"], entry["mismatch"], entry["seed"])
     if ep.config_hash != entry["config_hash"]:
         raise SystemExit("world/scenario config differs from the recorded run")
-    client = CachedClient(CacheOnlyClient(), ResponseCache(REPO / agent.llm.cache_path))
+    cache = cache if cache is not None else ResponseCache(REPO / agent.llm.cache_path)
+    client = CachedClient(CacheOnlyClient(), cache)
     pol = make_llm_planner(
         entry["variant"],
         client,

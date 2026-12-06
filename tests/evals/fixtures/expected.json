@@ -1,0 +1,225 @@
+{
+ "run_id": "pilot-3b3",
+ "episodes": [
+  {
+   "arm": "claude-sonnet-5-5",
+   "variant": "B",
+   "family": "drought",
+   "mismatch": "moderate",
+   "seed": 0,
+   "agent_config_hash": "32ea0d780e613f7c96cd4468a12715f5e5c612d3e79038c001c7c34225e178f4",
+   "config_hash": "a81d96518fe6f3a84d1669d596833001d615c2d6d3b09393c9cf8a3a4920e7f5",
+   "raw_score": 0.2263708473601984,
+   "actions": [
+    [
+     {
+      "kind": "set_restriction",
+      "level": 1
+     },
+     {
+      "kind": "start_repair",
+      "project_id": "pressure_mgmt"
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 2
+     },
+     {
+      "kind": "start_repair",
+      "project_id": "south_ring"
+     },
+     {
+      "kind": "order_import",
+      "volume_ml": 900.0,
+      "days": 30
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 2
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 2
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 2
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 2
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 2
+     },
+     {
+      "kind": "order_import",
+      "volume_ml": 300.0,
+      "days": 30
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 3
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 3
+     },
+     {
+      "kind": "order_import",
+      "volume_ml": 300.0,
+      "days": 30
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 3
+     },
+     {
+      "kind": "order_import",
+      "volume_ml": 300.0,
+      "days": 30
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 3
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 3
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 3
+     }
+    ]
+   ],
+   "llm_calls": 13
+  },
+  {
+   "arm": "claude-sonnet-5-5",
+   "variant": "D",
+   "family": "pipe_failure",
+   "mismatch": "moderate",
+   "seed": 0,
+   "agent_config_hash": "32ea0d780e613f7c96cd4468a12715f5e5c612d3e79038c001c7c34225e178f4",
+   "config_hash": "a81d96518fe6f3a84d1669d596833001d615c2d6d3b09393c9cf8a3a4920e7f5",
+   "raw_score": 0.1821797482386301,
+   "actions": [
+    [
+     {
+      "kind": "set_restriction",
+      "level": 0
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 0
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 0
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 0
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 0
+     },
+     {
+      "kind": "start_repair",
+      "project_id": "emergency_main"
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 0
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 0
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 0
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 0
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 0
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 0
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 0
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 0
+     }
+    ],
+    [
+     {
+      "kind": "set_restriction",
+      "level": 0
+     }
+    ]
+   ],
+   "llm_calls": 28
+  }
+ ]
+}

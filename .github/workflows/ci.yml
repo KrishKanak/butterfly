@@ -1,0 +1,27 @@
+# CI: lint, types, tests (mock LLM only) and the cached-response agent evals. No API key is
+# configured or needed: live-model tests are opt-in (-m anthropic) and never run here.
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # gitleaks scans the history
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -e ".[dev]"
+      - run: ruff check . && ruff format --check .
+      - run: pyright
+      - run: pytest
+      - run: pytest tests/evals  # also part of pytest; kept as its own step so failures are visible
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
