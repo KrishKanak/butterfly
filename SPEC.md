@@ -2,12 +2,30 @@
 
 > What if an AI agent could test possible futures before making a decision?
 
-**Status:** Project specification · v0.3.2 (supersedes v0.3.1)
+**Status:** Project specification · v0.3.3 (supersedes v0.3.2)
 **Scope of this version:** v1 = a complete, evaluated, publicly demoable system. Anything marked **v2** is a stretch goal and must not start until v1 is finished.
 
 ---
 
 ## 0. Changelog
+
+### v0.3.3 (Phase 3c: MCP server, parity test, tracing; approved by the project owner)
+
+No change to the objective, weights, primary analysis, experiment grid, prompts (version `3b-3`) or any replay result: whole-episode fingerprints (A, A+, C, mock B/D; four families, dev seeds 0–1) are byte-identical before and after.
+
+| Change | Reason | Where |
+|---|---|---|
+| **Step-by-step world loop** (`EpisodeStepper`: `next_decision` / `apply` / `result`); `run_episode` is a thin loop over it with the same policy call order | An MCP client drives the tools itself, so the world must wait between calls; both paths now share one loop | §4, §8.3 |
+| **One decision-context builder** (`agents/context.py`: `DecisionMemory`, `registry_spec`) used by the in-process planner and the MCP session | Both build each decision's registry, shared forecast samples, budget and history identically | §8.1, §8.3 |
+| **MCP session semantics.** The server plays one episode (Variant D tool set and limits). An accepted `propose_commit` ends the decision: the plan goes to the world gate, the world runs to the next replan point. **World gate rejects:** the decision is used up, nothing is applied, the day runs; the verdict appears in `get_history` (as in-process). **Rollout budget runs out:** `simulate_plan` returns `budget_exhausted`, nothing charged; the baseline and simulated plans stay committable. **Registry refuses a commit** (e.g. an unsimulated plan, or invalid input): as in-process, where a refused commit is an invalid LLM output retried `llm.max_retries` (1) times, one refused `propose_commit` per decision is allowed and the second applies the A+ fallback (`fallback_reason` "propose_commit rejected more often than the retry allowance"). **No commit:** the call that returns `call_limit` (30 calls per decision, as in-process) applies the A+ fallback (`source: fallback`); a client that stops calling leaves the world paused and, if the session closes, the episode is logged `incomplete`. **Logging difference (accepted):** when the call limit is hit, the in-process decision record can list further `call_limit` tool calls before its fallback (the planner's staged loop keeps asking), while the MCP session closes the decision at the first one; the applied actions and the world are identical. **After day 90** every call returns the new error code `episode_over`. Tool outputs are the registry's full-precision models, unchanged | Owner decision; the MCP session must behave exactly like the in-process planner | §8.3 |
+| **Dev seeds only** over MCP: the family, seed and mismatch level are chosen on the server command line and never sent to the client; held-out test seeds are refused | Test seeds are reserved for Phase 4 | §8.3, §9.1 |
+| **stdio only** for v1 (no Streamable HTTP) | Owner decision: no network surface without an acceptance check that needs it | §8.3, §11 |
+| **Parity test** at two layers: a session called directly vs its twin over the SDK's in-memory MCP client (every tool and error, budget exhaustion, call-limit fallback, a forced world-gate rejection, one and two refused commits, the whole episode, Hypothesis-generated sequences), and the in-process D planner's recorded calls replayed over MCP (including a model whose commits are refused twice) (identical outputs, decisions and world). Plus a real-stdio subprocess test | Acceptance check (§13 Phase 3) | §8.3 |
+| **Tracing** (OpenTelemetry API in code; SDK in the `telemetry` extra): one trace per decision (`invoke_agent butterfly-planner-{variant}`), spans `chat {model}` per LLM call (tokens, finish reason, validity), `execute_tool {tool}` per registry call (in-process and MCP), and `decision_gate` with the world verdict. Exported as JSON lines. **Spans carry no prompt or reply text** and no family, seed, config hash or true parameter; episodes are linked by an opaque id. The MCP SDK's own request spans are exported too when the server runs with `--trace`. OTLP export to a viewer is not wired in v1 (JSONL only) | §8.5; the no-hidden-state rule extends to traces | §8.5 |
+| **Leakage test extended** to everything an MCP client receives (tool results, tool list, server info, instructions) and to every span, span event and resource attribute (no family words, seed, config hash, distinctive true parameters, or prompt/reply text) | Owner request | §6.5, §8.3, §8.5 |
+| **New dependencies:** `mcp` (official MCP Python SDK, ≥ 2.3, < 3; `mcp` extra), `opentelemetry-api` (core), `opentelemetry-sdk` (`telemetry` extra); all three in `dev` | Listed in §11 | §11 |
+| **Finding, prompt rounding (3b-3):** a cached replay of the 16 pilot-3b3 episodes (1,010 tool outputs shown to the LLM) found no significance, affordability, storage-threshold or hazard flips at 4 significant digits; 11 ties in compare_plans score columns at 5 decisions, all between values ≤ 5e-5 points apart, with rank and `diff_vs_best` still showing the order. Storage ≥ 10,000 ML never occurred in these states | Handoff check (`scripts/check_prompt_rounding.py`) | §8.2 |
+| **Finding, runtime outlier:** the 186 s Sonnet D demand_surge pilot episode spent 184.7 s in API latency, 122.6 s of it in one `DChoice` call on day 67 (117 output tokens, valid); local compute was 0.5 s. The slow call is consistent with a 120 s request timeout followed by an SDK retry, which the records cannot confirm | Handoff check (`scripts/replay_hosted.py`); relevant to the Phase 4 per-episode timeout | §9.5 |
 
 ### v0.3.2 (Phase 3b: hosted model as the primary LLM; approved by the project owner)
 
@@ -294,10 +312,11 @@ Explicit bounded, **staged** loop: code calls the tools, the LLM only chooses (f
 
 ### 8.3 MCP server
 
-- Built with the official MCP Python SDK; exposes the tools in §8.1 over stdio (local) and optionally Streamable HTTP.
+- Built with the official MCP Python SDK; exposes the tools in §8.1 over stdio (local). Streamable HTTP is not part of v1 (v0.3.3).
 - Wraps the same tool registry used by the in-process planner. **Parity test:** identical inputs through MCP and in-process give identical outputs.
 - Experiments call tools in-process for speed; the MCP server is for interoperability and demos (e.g., connecting a desktop AI assistant to the city).
 - Read-only tools are safe by default; `propose_commit` through MCP still passes the decision gate.
+- **Session semantics (v0.3.3):** one server process plays one development-seed episode with Variant D's tools and limits; the family, seed and mismatch level are server-side choices never sent to the client. An accepted `propose_commit` sends the plan to the world gate and runs the world to the next replan point. One refused `propose_commit` per decision is allowed (the planner's retry allowance); a second applies the A+ fallback. A world-gate rejection uses up the decision (the day runs; the verdict appears in `get_history`); an exhausted rollout budget returns `budget_exhausted`; reaching the per-decision tool-call limit without a commit applies the A+ fallback; a silent client leaves the world paused (logged `incomplete` when the session closes); after day 90 every call returns `episode_over`. Decisions and the outcome are logged on the server side only.
 
 ### 8.4 Model clients
 
@@ -311,7 +330,8 @@ Explicit bounded, **staged** loop: code calls the tools, the LLM only chooses (f
 ### 8.5 Observability
 
 - Instrument planner and tools with OpenTelemetry using the GenAI semantic conventions (`gen_ai.*` attributes): one trace per decision, spans for each LLM call and tool call, with token counts and latency.
-- Export to local OTLP/JSONL; view in any open-source OTLP viewer (e.g., Jaeger or Arize Phoenix).
+- Export to local OTLP/JSONL; view in any open-source OTLP viewer (e.g., Jaeger or Arize Phoenix). v1 writes JSONL; an OTLP exporter is not wired yet (v0.3.3).
+- Spans never carry prompt or reply text, the scenario family, a seed, the config hash or true parameters; episodes are linked by an opaque id (v0.3.3).
 - The replay exporter reads traces to build the Agent Console, so what the website shows is exactly what ran.
 
 ## 9. Evaluation
