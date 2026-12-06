@@ -6,9 +6,11 @@ from hypothesis import HealthCheck, settings
 from agents.baselines import RuleController, public_repair_catalog
 from simulation.config import (
     AgentConfig,
+    ExperimentsConfig,
     ScenariosConfig,
     WorldConfig,
     load_agent,
+    load_experiments,
     load_scenarios,
     load_world,
 )
@@ -33,6 +35,11 @@ def scenarios_cfg() -> ScenariosConfig:
 @pytest.fixture(scope="session")
 def agent_cfg() -> AgentConfig:
     return load_agent()
+
+
+@pytest.fixture(scope="session")
+def experiments_cfg() -> ExperimentsConfig:
+    return load_experiments()
 
 
 def make_controller(

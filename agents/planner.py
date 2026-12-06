@@ -89,6 +89,11 @@ class InvalidOutputError(ValueError):
     """The LLM's reply is unusable; the message is shown to the LLM on retry."""
 
 
+# Fallback reason when the experiment's per-episode time limit has passed (SPEC v0.4 §9.5):
+# this decision and every later one use A+, and the episode is flagged timed_out.
+EPISODE_TIMEOUT_REASON = "episode time limit reached: A+ for the rest of the episode"
+
+
 class _FallbackError(Exception):
     pass
 
@@ -126,8 +131,12 @@ class LLMPlannerPolicy:
         replan: ReplanRule | None,
         config_hash: str,
         keep_transcripts: bool = True,
+        expired: Callable[[], bool] | None = None,
     ) -> None:
+        """``expired`` (optional) says whether the episode's time limit has passed; it is
+        checked before each decision and each LLM call."""
         self.variant: Variant = variant
+        self._expired = expired or _never
         self._client = client
         self._llm = llm
         self._library = library
@@ -196,6 +205,8 @@ class LLMPlannerPolicy:
         registry = self._memory.registry(obs)
         run = _Run(registry, [])
         try:
+            if self._expired():
+                raise _FallbackError(EPISODE_TIMEOUT_REASON)
             plan = self._decide_d(run) if self.variant == "D" else self._decide_b(run)
             actions: Sequence[Action] = plan.actions()
             source: Literal["llm", "fallback"] = "llm"
@@ -230,6 +241,13 @@ class LLMPlannerPolicy:
             )
         )
         return actions
+
+    @property
+    def timed_out_day(self) -> int | None:
+        """The first decision day that fell back because the episode time limit passed."""
+        return next(
+            (r.day for r in self.records if r.fallback_reason == EPISODE_TIMEOUT_REASON), None
+        )
 
     # ------------------------------------------------------------------ steps (context)
 
@@ -421,6 +439,8 @@ class LLMPlannerPolicy:
         while True:
             if len(run.llm_calls) >= llm.max_llm_calls_per_decision:
                 raise _FallbackError("LLM call limit reached")
+            if self._expired():
+                raise _FallbackError(EPISODE_TIMEOUT_REASON)
             request = self._request(run, output)
             hosted = llm.backend == "hosted"
             provider = tracing.PROVIDER_ANTHROPIC if hosted else tracing.PROVIDER_MOCK
@@ -606,6 +626,7 @@ def make_llm_planner(
     forecast_model: ForecastModel,
     config_hash: str,
     keep_transcripts: bool = True,
+    expired: Callable[[], bool] | None = None,
 ) -> LLMPlannerPolicy:
     """Variant B or D as approved for Phase 3a: rollouts hand over to base policy A+ (the
     same shared rollout as Variant C), the rollout budget and samples are C's, and the
@@ -637,4 +658,9 @@ def make_llm_planner(
         replan=spec.replan,
         config_hash=spec.config_hash,
         keep_transcripts=keep_transcripts,
+        expired=expired,
     )
+
+
+def _never() -> bool:
+    return False

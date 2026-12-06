@@ -488,6 +488,8 @@ class GridConfig(StrictModel):
     primary_model: str = Field(min_length=1)
     secondary_model: str = Field(min_length=1)
     secondary_seeds_per_family: int = Field(ge=1)
+    sweep_budgets: tuple[int, ...] = Field(min_length=1)
+    sweep_seeds_per_family: int = Field(ge=1)
 
     @model_validator(mode="after")
     def _primary_in_levels(self) -> Self:
@@ -496,10 +498,23 @@ class GridConfig(StrictModel):
         return self
 
 
+class HarnessConfig(StrictModel):
+    workers: int = Field(ge=1)
+    episode_timeout_s: float = Field(gt=0)
+
+
+class AnalysisConfig(StrictModel):
+    bootstrap_resamples: int = Field(ge=100)
+    bootstrap_seed: int = Field(ge=0)
+    ci_level: float = Field(gt=0, lt=1)
+
+
 class ExperimentsConfig(StrictModel):
     seeds: SeedsConfig
     gate_mismatch_level: str
     grid: GridConfig
+    harness: HarnessConfig
+    analysis: AnalysisConfig
     objective: ObjectiveConfig
     gate: GateConfig
 

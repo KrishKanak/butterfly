@@ -283,6 +283,16 @@ def prompt_sections(messages: Sequence[ChatMessage]) -> dict[str, Any]:
     return out
 
 
+_SCREEN_PLANS = 4  # restriction 3, 2, 1 and one repair (the mock's screen; at most)
+
+
+def _screen_n(screen_samples: int, actions: dict[str, Any]) -> int:
+    """Samples per screened plan: ``screen_samples``, fewer when the decision's rollout
+    budget cannot pay for the screen plus the baseline (budget sweep, SPEC §9.4)."""
+    per_plan = actions["rollout_budget_remaining"] // (_SCREEN_PLANS + 1)
+    return max(1, min(screen_samples, actions["n_samples_max"], per_plan))
+
+
 @dataclass
 class HeuristicMock:
     """A deterministic stand-in for an LLM that reads only the prompt text.
@@ -310,7 +320,7 @@ class HeuristicMock:
 
     def _propose(self, sec: dict[str, Any]) -> dict[str, Any]:
         actions = sec["list_actions"]
-        n = min(self.screen_samples, actions["n_samples_max"])
+        n = _screen_n(self.screen_samples, actions)
         plans: list[dict[str, Any]] = [
             {"restriction": lv, "repair": None, "import_option": None, "n_samples": n}
             for lv in (3, 2, 1)
@@ -324,9 +334,14 @@ class HeuristicMock:
 
     def _choose(self, sec: dict[str, Any]) -> dict[str, Any]:
         rows = sec["compare_plans"]["rows"]
-        n_max = sec["list_actions"]["n_samples_max"]
+        actions = sec["list_actions"]
+        n_max = actions["n_samples_max"]
         best = rows[0]
-        if best["n"] < n_max:
+        # Revise (two best plans on all samples) only if the decision's budget allows it.
+        n = _screen_n(self.screen_samples, actions)
+        revision = 2 * (n_max - n)
+        affordable = actions["rollout_budget_remaining"] >= _SCREEN_PLANS * n + n + revision
+        if best["n"] < n_max and affordable:
             top = [r["plan_id"] for r in rows[:2]]
             return {
                 "action": "revise",

@@ -41,6 +41,7 @@ from __future__ import annotations
 import dataclasses
 import email.utils
 import json
+import threading
 import time
 from collections.abc import Callable
 from typing import Any, cast
@@ -84,6 +85,7 @@ class AnthropicClient:
         self._meter = meter
         self._sleep = sleep
         self._jitter = np.random.default_rng(hosted.retry_jitter_seed)
+        self._jitter_lock = threading.Lock()  # one client serves parallel episodes
         # The key goes straight into the SDK client and is not kept on this object. The SDK's
         # own retries are off: every attempt is made and logged here.
         self._sdk = anthropic.Anthropic(
@@ -239,7 +241,9 @@ class AnthropicClient:
         if retry_after is not None and retry_after > 0:
             return retry_after if retry_after <= h.retry_after_max_s else None
         backoff = min(h.retry_backoff_initial_s * 2.0**index, h.retry_backoff_max_s)
-        return backoff * (1.0 - h.retry_jitter_frac * float(self._jitter.random()))
+        with self._jitter_lock:
+            u = float(self._jitter.random())
+        return backoff * (1.0 - h.retry_jitter_frac * u)
 
     def _checked(self, message: Message, response: LLMResponse) -> LLMResponse:
         """A billed reply that cannot be used is an invalid output (with its usage)."""
