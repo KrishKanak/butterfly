@@ -6,11 +6,17 @@ from collections.abc import Sequence
 import pytest
 from pydantic import ValidationError
 
-from simulation.actions import Action
+from simulation.actions import Action, StartRepair
 from simulation.config import ScenariosConfig, WorldConfig, load_agent
 from simulation.observe import observe
 from simulation.rollout import rollout
-from simulation.runner import low_storage_armed_next, make_episode, replan_reason, run_episode
+from simulation.runner import (
+    EpisodeStepper,
+    low_storage_armed_next,
+    make_episode,
+    replan_reason,
+    run_episode,
+)
 from simulation.state import Observation, canonical_json
 from tests.conftest import make_controller
 
@@ -87,6 +93,56 @@ def test_seeded_episode_replays_byte_identically(
         res = run_episode(ep, make_controller(world_cfg, scenarios_cfg, agent, "combined"))
         runs.append(canonical_json((res.records, res.final_state, res.decisions)))
     assert runs[0] == runs[1]
+
+
+def test_stepper_driven_by_hand_matches_run_episode(
+    world_cfg: WorldConfig, scenarios_cfg: ScenariosConfig
+) -> None:
+    """An external driver (the MCP session) gets exactly the world ``run_episode`` gives."""
+    agent = load_agent()
+    for family in ("pipe_failure", "combined"):
+        ep = make_episode(world_cfg, scenarios_cfg, family, "moderate", 3)
+        ref = run_episode(ep, make_controller(world_cfg, scenarios_cfg, agent, family))
+        ctrl = make_controller(world_cfg, scenarios_cfg, agent, family)
+        stepper = EpisodeStepper(ep)
+        while (point := stepper.next_decision()) is not None:
+            assert stepper.pending == point
+            assert stepper.observations[-1] == point.obs
+            stepper.apply(ctrl.decide(point.obs))
+        assert stepper.done
+        res = stepper.result()
+        assert canonical_json(
+            (res.records, res.final_state, res.decisions, res.observations)
+        ) == canonical_json((ref.records, ref.final_state, ref.decisions, ref.observations))
+
+
+def test_stepper_rejected_decision_still_advances_the_day(
+    world_cfg: WorldConfig, scenarios_cfg: ScenariosConfig
+) -> None:
+    """A gate rejection consumes the decision: the day runs with the state unchanged."""
+    ep = make_episode(world_cfg, scenarios_cfg, "drought", "none", 0)
+    stepper = EpisodeStepper(ep)
+    point = stepper.next_decision()
+    assert point is not None and point.day == 0
+    verdict = stepper.apply([StartRepair(project_id="emergency_main")])  # locked: no failure yet
+    assert not verdict.accepted
+    nxt = stepper.next_decision()
+    assert nxt is not None and nxt.day > point.day
+    assert stepper.observations[1].day == 1
+
+
+def test_stepper_guards_out_of_order_calls(
+    world_cfg: WorldConfig, scenarios_cfg: ScenariosConfig
+) -> None:
+    ep = make_episode(world_cfg, scenarios_cfg, "drought", "none", 0)
+    stepper = EpisodeStepper(ep)
+    with pytest.raises(RuntimeError, match="no decision"):
+        stepper.apply(())
+    with pytest.raises(RuntimeError, match="not finished"):
+        stepper.result()
+    stepper.next_decision()
+    with pytest.raises(RuntimeError, match="still pending"):
+        stepper.next_decision()
 
 
 def test_rollout_runs_on_planning_model(

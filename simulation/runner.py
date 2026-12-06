@@ -6,6 +6,7 @@ the decision gate. Policies receive only ``Observation`` objects.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from simulation import gate
@@ -34,8 +35,10 @@ from simulation.state import Observation, SimState, StepRecord, WorldParams, ini
 
 __all__ = [
     "DecisionLog",
+    "DecisionPoint",
     "Episode",
     "EpisodeResult",
+    "EpisodeStepper",
     "Policy",
     "low_storage_armed_next",
     "make_episode",
@@ -116,33 +119,117 @@ class EpisodeResult:
     observations: tuple[Observation, ...] = ()  # what the planner saw each day, before acting
 
 
-def run_episode(ep: Episode, policy: Policy) -> EpisodeResult:
-    state = ep.initial_state
-    prev_rec: StepRecord | None = None
-    last_replan: int | None = None
-    low_armed = True
-    records: list[StepRecord] = []
-    decisions: list[DecisionLog] = []
-    observations: list[Observation] = []
-    exo = ep.exogenous
-    for day in range(ep.world_cfg.episode_days):
-        obs = observe(state, ep.params.capacity_ml, prev_rec, ep.noise)
-        observations.append(obs)
-        if isinstance(policy, DailyObserver):
-            policy.observe_day(obs)
-        reason = replan_reason(obs, last_replan, low_armed, ep.world_cfg)
-        low_armed = low_storage_armed_next(low_armed, obs.storage_frac, ep.world_cfg)
-        if reason is not None:
-            last_replan = day
-            verdict = gate.check(state, tuple(policy.decide(obs)), ep.params)
-            state = verdict.state  # unchanged if the gate rejected the decision
-            if isinstance(policy, GateObserver):
-                policy.on_gate_verdict(day, verdict.accepted, verdict.reason)
-            outcome = "applied" if verdict.accepted else f"rejected: {verdict.reason}"
-            actions = verdict.actions
-            decisions.append(DecisionLog(day, reason, actions, (outcome,) * len(actions)))
-        state, prev_rec = step(
-            state, ep.params, exo.inflow_ml[day], exo.demand_mult[day], exo.failure
+@dataclass(frozen=True, slots=True)
+class DecisionPoint:
+    """A replan point: the day, why it fired, and the observation the planner decides on."""
+
+    day: int
+    reason: str
+    obs: Observation
+
+
+class EpisodeStepper:
+    """The authoritative-world loop, advanced one replan point at a time.
+
+    ``run_episode`` drives it with a ``Policy``; the MCP session (Phase 3c) drives it from
+    an external client, which calls tools between replan points. Both go through the same
+    loop, so the world evolves identically however the decision is made. The stepper holds
+    hidden world state: never hand it (or anything but its observations) to a planner.
+    """
+
+    def __init__(self, ep: Episode) -> None:
+        self._ep = ep
+        self._state = ep.initial_state
+        self._prev_rec: StepRecord | None = None
+        self._last_replan: int | None = None
+        self._low_armed = True
+        self._day = 0
+        self._records: list[StepRecord] = []
+        self._decisions: list[DecisionLog] = []
+        self._observations: list[Observation] = []
+        self._pending: DecisionPoint | None = None
+
+    @property
+    def observations(self) -> tuple[Observation, ...]:
+        """Every daily observation so far, oldest first (what a planner may see)."""
+        return tuple(self._observations)
+
+    @property
+    def pending(self) -> DecisionPoint | None:
+        """The replan point awaiting ``apply``, if any."""
+        return self._pending
+
+    @property
+    def done(self) -> bool:
+        return self._pending is None and self._day >= self._ep.world_cfg.episode_days
+
+    def next_decision(self) -> DecisionPoint | None:
+        """Run days until the next replan point (returned) or the episode's end (None)."""
+        if self._pending is not None:
+            raise RuntimeError(f"decision on day {self._pending.day} is still pending")
+        ep = self._ep
+        while self._day < ep.world_cfg.episode_days:
+            obs = observe(self._state, ep.params.capacity_ml, self._prev_rec, ep.noise)
+            self._observations.append(obs)
+            reason = replan_reason(obs, self._last_replan, self._low_armed, ep.world_cfg)
+            self._low_armed = low_storage_armed_next(
+                self._low_armed, obs.storage_frac, ep.world_cfg
+            )
+            if reason is not None:
+                self._last_replan = self._day
+                self._pending = DecisionPoint(self._day, reason, obs)
+                return self._pending
+            self._step_day()
+        return None
+
+    def apply(self, raw_actions: Sequence[Action]) -> gate.GateVerdict:
+        """Pass the pending decision through the world gate, then run that day."""
+        point = self._pending
+        if point is None:
+            raise RuntimeError("no decision is pending")
+        verdict = gate.check(self._state, tuple(raw_actions), self._ep.params)
+        self._state = verdict.state  # unchanged if the gate rejected the decision
+        outcome = "applied" if verdict.accepted else f"rejected: {verdict.reason}"
+        actions = verdict.actions
+        self._decisions.append(
+            DecisionLog(point.day, point.reason, actions, (outcome,) * len(actions))
         )
-        records.append(prev_rec)
-    return EpisodeResult(tuple(records), tuple(decisions), state, tuple(observations))
+        self._pending = None
+        self._step_day()
+        return verdict
+
+    def result(self) -> EpisodeResult:
+        if not self.done:
+            raise RuntimeError("episode is not finished")
+        return EpisodeResult(
+            tuple(self._records), tuple(self._decisions), self._state, self.observations
+        )
+
+    def _step_day(self) -> None:
+        exo = self._ep.exogenous
+        day = self._day
+        self._state, self._prev_rec = step(
+            self._state, self._ep.params, exo.inflow_ml[day], exo.demand_mult[day], exo.failure
+        )
+        self._records.append(self._prev_rec)
+        self._day += 1
+
+
+def run_episode(ep: Episode, policy: Policy) -> EpisodeResult:
+    stepper = EpisodeStepper(ep)
+    fed = 0  # observations already passed to a DailyObserver
+
+    def feed() -> None:
+        nonlocal fed
+        if isinstance(policy, DailyObserver):
+            for obs in stepper.observations[fed:]:
+                policy.observe_day(obs)
+        fed = len(stepper.observations)
+
+    while (point := stepper.next_decision()) is not None:
+        feed()  # every day up to and including the decision day, before ``decide``
+        verdict = stepper.apply(policy.decide(point.obs))
+        if isinstance(policy, GateObserver):
+            policy.on_gate_verdict(point.day, verdict.accepted, verdict.reason)
+    feed()
+    return stepper.result()
