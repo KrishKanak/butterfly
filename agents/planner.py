@@ -28,9 +28,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, TypeVar
 
+from opentelemetry.trace import Span
+from opentelemetry.util.types import AttributeValue
 from pydantic import BaseModel, ValidationError
 
 from agents.baselines import make_a_plus
+from agents.context import DecisionMemory, RegistrySpec, Variant, registry_spec
 from agents.llm_clients import ChatMessage, LLMClient, LLMClientError, LLMRequest, LLMResponse
 from agents.prompts import (
     ASK_B,
@@ -51,14 +54,13 @@ from agents.schemas import (
     DChoice,
     DecisionRecord,
     DFinalCommit,
-    HistoryDecision,
     LLMCallRecord,
     PlanRequest,
     ProposePlans,
     ToolError,
     TranscriptMessage,
 )
-from agents.tools import VARIANT_TOOLS, DecisionContext, ToolRegistry, plan_from_spec
+from agents.tools import ToolRegistry, plan_from_spec
 from counterfactual.branches import Plan
 from counterfactual.evaluate import Objective
 from simulation.actions import Action
@@ -67,8 +69,8 @@ from simulation.forecast import Forecaster, ForecastModel
 from simulation.mismatch import PlanningModel
 from simulation.replan import Policy, ReplanRule
 from simulation.state import Observation
+from telemetry import tracing
 
-Variant = Literal["B", "D"]
 T = TypeVar("T")
 M = TypeVar("M", bound=BaseModel)
 _FENCE = re.compile(r"^```(?:json)?\s*\n(.*)\n```$", re.DOTALL)
@@ -119,27 +121,33 @@ class LLMPlannerPolicy:
         self.variant: Variant = variant
         self._client = client
         self._llm = llm
-        self._search = search
         self._library = library
-        self._objective = objective
-        self._model = planning_model
-        self._forecaster = forecaster
-        self._forecast_model = forecast_model
-        self._world = world
-        self._horizon = horizon_days
         self._fallback = fallback
-        self._base_policy = base_policy
-        self._replan = replan
-        self._config_hash = config_hash
         self._keep_transcripts = keep_transcripts
-        self._history: list[Observation] = []
-        self._past: list[HistoryDecision] = []
+        self._memory = DecisionMemory(
+            RegistrySpec(
+                variant=variant,
+                llm=llm,
+                search=search,
+                library=library,
+                objective=objective,
+                planning_model=planning_model,
+                forecaster=forecaster,
+                forecast_model=forecast_model,
+                world=world,
+                horizon_days=horizon_days,
+                base_policy=base_policy,
+                replan=replan,
+                config_hash=config_hash,
+            )
+        )
         self.records: list[DecisionRecord] = []
+        self._decision_span: Span | None = None
 
     # ------------------------------------------------------------------ Policy
 
     def observe_day(self, obs: Observation) -> None:
-        self._history.append(obs)
+        self._memory.observe_day(obs)
 
     def on_gate_verdict(self, day: int, accepted: bool, reason: str | None) -> None:
         """The world gate's verdict on this policy's decision (``GateObserver``).
@@ -147,14 +155,36 @@ class LLMPlannerPolicy:
         Recorded in the decision record and reported by ``get_history``. Gate reasons name
         only planner-observable quantities, so this is the feedback a real operator gets.
         """
-        if not self._past or self._past[-1].day != day:
-            raise ValueError(f"no decision made on day {day}")
+        self._memory.on_gate_verdict(day, accepted, reason)
+        if self._decision_span is not None:
+            tracing.record_gate_verdict(self._decision_span, day, accepted, reason)
         update = {"gate_accepted": accepted, "gate_reason": reason}
-        self._past[-1] = self._past[-1].model_copy(update=update)
         self.records[-1] = self.records[-1].model_copy(update=update)
 
     def decide(self, obs: Observation) -> Sequence[Action]:
-        registry = self._registry(obs)
+        """One decision, traced as its own trace (``invoke_agent``; no-op unless configured)."""
+        extra = {tracing.GEN_AI_REQUEST_MODEL: self._llm.model}
+        span = tracing.start_decision(self.variant, obs.day, "in_process", extra)
+        self._decision_span = span
+        with tracing.activate(span, end_on_exit=True):
+            actions = self._decide(obs)
+            rec = self.records[-1]
+            span.set_attributes(
+                tracing.decision_outcome(
+                    source=rec.source,
+                    plan_id=rec.plan_id,
+                    rollouts_used=rec.rollouts_used,
+                    rollout_budget=rec.rollout_budget,
+                    tool_calls=len(rec.tool_calls),
+                    llm_calls=len(rec.llm_calls),
+                    retries=rec.retries,
+                    fallback_reason=rec.fallback_reason,
+                )
+            )
+        return actions
+
+    def _decide(self, obs: Observation) -> Sequence[Action]:
+        registry = self._memory.registry(obs)
         run = _Run(registry, [])
         try:
             plan = self._decide_d(run) if self.variant == "D" else self._decide_b(run)
@@ -165,11 +195,7 @@ class LLMPlannerPolicy:
         except _FallbackError as exc:
             actions = list(self._fallback.decide(obs))
             source, plan_id, reason = "fallback", None, str(exc)
-        self._past.append(
-            HistoryDecision(
-                day=obs.day, plan_id=plan_id, source=source, gate_accepted=None, gate_reason=None
-            )
-        )
+        self._memory.record_decision(obs.day, plan_id, source)
         self.records.append(
             DecisionRecord(
                 day=obs.day,
@@ -196,36 +222,7 @@ class LLMPlannerPolicy:
         )
         return actions
 
-    # ------------------------------------------------------------------ setup
-
-    def _registry(self, obs: Observation) -> ToolRegistry:
-        horizon = min(self._horizon, self._world.episode_days - obs.day)
-        forecast = self._forecaster.forecast(obs, horizon, self._search.forecast_samples)
-        simulates = self.variant == "D"
-        ctx = DecisionContext(
-            obs=obs,
-            history=tuple(o for o in self._history if o.day < obs.day),
-            past_decisions=tuple(self._past),
-            planning_model=self._model,
-            forecast_model=self._forecast_model,
-            forecast=forecast,
-            objective=self._objective,
-            world=self._world,
-            library=self._library,
-            rollout_budget=self._search.rollout_budget if simulates else 0,
-            n_samples_max=self._search.forecast_samples if simulates else 0,
-            base_policy=self._base_policy,
-            replan=self._replan,
-            config_hash=self._config_hash,
-            score_decimals=self._llm.compare_score_decimals,
-            ml_decimals=self._llm.compare_ml_decimals,
-        )
-        return ToolRegistry(
-            ctx,
-            VARIANT_TOOLS[self.variant],
-            self._llm.max_tool_calls_per_decision,
-            require_simulated_commit=simulates,
-        )
+    # ------------------------------------------------------------------ steps (context)
 
     def _context(self, run: _Run) -> list[str]:
         calls: list[tuple[str, dict[str, object]]] = [
@@ -416,33 +413,38 @@ class LLMPlannerPolicy:
             if len(run.llm_calls) >= llm.max_llm_calls_per_decision:
                 raise _FallbackError("LLM call limit reached")
             request = self._request(run, output)
-            error: str | None = None
-            runaway = False
-            result: T | None = None
-            text = ""
-            billed: LLMResponse | None = None  # what to account tokens and cost from
-            try:
-                response = self._client.complete(request)
-                billed = response
-            except LLMClientError as exc:
-                response, error = None, f"backend error: {exc}"
-                billed = exc.response
-                if billed is not None and billed.stop_reason == "max_tokens":
-                    runaway = True
-                    error = f"cut off at {request.max_tokens} tokens"
-            if response is not None:
-                text = response.text
-                run.messages.append(ChatMessage("assistant", text))
+            hosted = llm.backend == "hosted"
+            provider = tracing.PROVIDER_ANTHROPIC if hosted else tracing.PROVIDER_MOCK
+            stage = output.__name__
+            with tracing.chat_span(provider, request.model, request.max_tokens, stage) as span:
+                error: str | None = None
+                runaway = False
+                result: T | None = None
+                text = ""
+                billed: LLMResponse | None = None  # what to account tokens and cost from
                 try:
-                    parsed = output.model_validate_json(_strip_fence(text))
-                    result = accept(parsed)
-                except ValidationError as exc:
-                    error = _validation_message(exc)
-                    runaway = _rationale_too_long(exc)
-                except InvalidOutputError as exc:
-                    error = str(exc)
-            record = _call_record(output.__name__, request, billed, text, error)
-            run.llm_calls.append(record.model_copy(update={"runaway": runaway}))
+                    response = self._client.complete(request)
+                    billed = response
+                except LLMClientError as exc:
+                    response, error = None, f"backend error: {exc}"
+                    billed = exc.response
+                    if billed is not None and billed.stop_reason == "max_tokens":
+                        runaway = True
+                        error = f"cut off at {request.max_tokens} tokens"
+                if response is not None:
+                    text = response.text
+                    run.messages.append(ChatMessage("assistant", text))
+                    try:
+                        parsed = output.model_validate_json(_strip_fence(text))
+                        result = accept(parsed)
+                    except ValidationError as exc:
+                        error = _validation_message(exc)
+                        runaway = _rationale_too_long(exc)
+                    except InvalidOutputError as exc:
+                        error = str(exc)
+                record = _call_record(output.__name__, request, billed, text, error)
+                run.llm_calls.append(record.model_copy(update={"runaway": runaway}))
+                span.set_attributes(_chat_attributes(run.llm_calls[-1]))
             if error is None:
                 return result  # type: ignore[return-value]  # set whenever error is None
             if run.retries >= llm.max_retries:
@@ -480,6 +482,36 @@ def _call_record(
         stop_reason=billed.stop_reason if billed else None,
         request_id=None if billed is None or billed.cached else billed.request_id,
     )
+
+
+def _chat_attributes(rec: LLMCallRecord) -> dict[str, AttributeValue]:
+    """An LLM call's span attributes: tokens, finish reason, validity. Never prompt or reply
+    text (the transcript lives in the decision record)."""
+    attrs: dict[str, AttributeValue] = {
+        tracing.GEN_AI_USAGE_INPUT_TOKENS: rec.prompt_tokens,
+        tracing.GEN_AI_USAGE_OUTPUT_TOKENS: rec.completion_tokens,
+        tracing.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS: rec.cache_read_tokens,
+        tracing.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS: rec.cache_write_tokens,
+        tracing.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS: rec.thinking_tokens,
+        "butterfly.llm.valid": rec.valid,
+        "butterfly.llm.cached": rec.cached,
+        "butterfly.llm.runaway": rec.runaway,
+        "butterfly.llm.tokens_estimated": rec.tokens_estimated,
+        "butterfly.llm.thinking_on": rec.thinking_on,
+        "butterfly.llm.cost_usd": rec.cost_usd,
+        "butterfly.llm.prompt_hash": rec.prompt_hash,
+    }
+    if rec.served_model is not None:
+        attrs[tracing.GEN_AI_RESPONSE_MODEL] = rec.served_model
+    if rec.request_id is not None:
+        attrs[tracing.GEN_AI_RESPONSE_ID] = rec.request_id
+    if rec.stop_reason is not None:
+        attrs[tracing.GEN_AI_RESPONSE_FINISH_REASONS] = [rec.stop_reason]
+    if rec.latency_s is not None:
+        attrs["butterfly.llm.latency_s"] = rec.latency_s
+    if rec.error is not None:
+        attrs["butterfly.llm.error"] = rec.error
+    return attrs
 
 
 def _rationale_too_long(exc: ValidationError) -> bool:
@@ -530,21 +562,31 @@ def make_llm_planner(
     """Variant B or D as approved for Phase 3a: rollouts hand over to base policy A+ (the
     same shared rollout as Variant C), the rollout budget and samples are C's, and the
     fallback is A+."""
+    spec = registry_spec(
+        variant,
+        agent,
+        world,
+        objective,
+        planning_model,
+        forecaster,
+        forecast_model,
+        config_hash,
+    )
     return LLMPlannerPolicy(
         variant=variant,
         client=client,
-        llm=agent.llm,
-        search=agent.search,
-        library=agent.plan_library,
-        objective=objective,
-        planning_model=planning_model,
-        forecaster=forecaster,
-        forecast_model=forecast_model,
-        world=world,
-        horizon_days=world.planning_horizon_days,
+        llm=spec.llm,
+        search=spec.search,
+        library=spec.library,
+        objective=spec.objective,
+        planning_model=spec.planning_model,
+        forecaster=spec.forecaster,
+        forecast_model=spec.forecast_model,
+        world=spec.world,
+        horizon_days=spec.horizon_days,
         fallback=make_a_plus(agent.static_rule, world),
-        base_policy=make_a_plus(agent.static_rule, world),
-        replan=world,
-        config_hash=config_hash,
+        base_policy=spec.base_policy,
+        replan=spec.replan,
+        config_hash=spec.config_hash,
         keep_transcripts=keep_transcripts,
     )

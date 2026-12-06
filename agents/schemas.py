@@ -308,6 +308,7 @@ ToolErrorCode = Literal[
     "unknown_plan",
     "call_limit",
     "already_committed",
+    "episode_over",  # MCP session only: the episode has ended (v0.3.3)
 ]
 
 

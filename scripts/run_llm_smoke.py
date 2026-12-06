@@ -21,6 +21,7 @@ from counterfactual.evaluate import Objective
 from simulation.config import load_agent, load_experiments, load_scenarios, load_world
 from simulation.forecast import Forecaster
 from simulation.runner import make_episode, run_episode
+from telemetry import tracing
 
 MISMATCH = "moderate"
 
@@ -30,12 +31,19 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", type=Path, default=Path("results/smoke_3a"))
     ap.add_argument("--dump", default=None, help="VARIANT:FAMILY:DAY decision to print in full")
+    ap.add_argument(
+        "--trace", action="store_true", help="write OpenTelemetry spans to <out>/traces.jsonl"
+    )
     args = ap.parse_args()
 
     world, scen, agent = load_world(), load_scenarios(), load_agent()
     objective = Objective.from_config(world, load_experiments().objective)
     client = CachedClient(HeuristicMock(), ResponseCache(Path(agent.llm.cache_path)))
     args.out.mkdir(parents=True, exist_ok=True)
+    if args.trace:
+        (args.out / "traces.jsonl").unlink(missing_ok=True)
+        tracing.configure_jsonl(args.out / "traces.jsonl", resource={"butterfly.run.id": "smoke"})
+    episode_ids: dict[str, str] = {}  # opaque trace episode id -> variant/family (stays local)
 
     print(
         f"mock smoke | model={agent.llm.model} prompt={agent.llm.prompt_version} "
@@ -63,7 +71,10 @@ def main() -> None:
                 ep.config_hash,
             )
             started = time.perf_counter()
-            res = run_episode(ep, pol)
+            episode_id = f"ep-{len(episode_ids)}"
+            episode_ids[episode_id] = f"{variant}/{family}/seed {args.seed}"
+            with tracing.episode_scope(episode_id):
+                res = run_episode(ep, pol)
             secs = time.perf_counter() - started
             terms = objective.terms(res.records, res.final_state.spend_usd)
             recs = pol.records
@@ -103,6 +114,12 @@ def main() -> None:
         + ", ".join(f"{v} {n}/{t} = {n / t:.0%}" for v, (n, t) in fallbacks.items())
     )
     print(f"records written to {args.out}/ (git-ignored)")
+    if args.trace:
+        tracing.shutdown()
+        spans = tracing.read_jsonl(args.out / "traces.jsonl")
+        (args.out / "trace_episodes.json").write_text(json.dumps(episode_ids, indent=1))
+        n_traces = len({s["context"]["trace_id"] for s in spans})
+        print(f"{len(spans)} spans in {n_traces} traces -> {args.out}/traces.jsonl")
     if dumped is not None:
         print("\n" + dumped.model_dump_json(indent=1))
 

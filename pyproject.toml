@@ -12,6 +12,8 @@ dependencies = [
     "numpy>=1.26",
     "pydantic>=2.6",
     "pyyaml>=6.0",
+    # Tracing API only (SPEC §8.5, §11); a no-op until telemetry.tracing installs the SDK.
+    "opentelemetry-api>=1.46,<2",
 ]
 
 [project.optional-dependencies]
@@ -19,8 +21,18 @@ dependencies = [
 hosted = [
     "anthropic>=2.17,<3",
 ]
+# MCP server (SPEC §8.3, §11): the official MCP Python SDK.
+mcp = [
+    "mcp>=2.3,<3",
+]
+# Trace export (SPEC §8.5, §11): the OpenTelemetry SDK (JSONL exporter in telemetry/).
+telemetry = [
+    "opentelemetry-sdk>=1.46,<2",
+]
 dev = [
     "anthropic>=2.17,<3",  # the hosted client's fake-transport tests build a real SDK client
+    "mcp>=2.3,<3",  # MCP parity tests run the real server through the SDK's in-memory client
+    "opentelemetry-sdk>=1.46,<2",  # tracing tests capture spans with the SDK's in-memory exporter
     "pytest>=8.0",
     "hypothesis>=6.100",
     "pyright>=1.1.380",
@@ -29,7 +41,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["simulation", "counterfactual", "agents"]
+packages = ["simulation", "counterfactual", "agents", "mcp_server", "telemetry"]
 
 [tool.ruff]
 line-length = 100
@@ -40,7 +52,7 @@ extend-exclude = [".venv"]
 select = ["E", "F", "I", "B", "UP", "SIM", "NPY", "RUF"]
 
 [tool.pyright]
-include = ["simulation", "counterfactual", "agents", "benchmarks", "scripts", "tests"]
+include = ["simulation", "counterfactual", "agents", "mcp_server", "telemetry", "benchmarks", "scripts", "tests"]
 exclude = [".venv"]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"
