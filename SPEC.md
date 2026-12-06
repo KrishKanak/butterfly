@@ -2,12 +2,28 @@
 
 > What if an AI agent could test possible futures before making a decision?
 
-**Status:** Project specification · v0.3.3 (supersedes v0.3.2)
+**Status:** Project specification · v0.4 (supersedes v0.3.3)
 **Scope of this version:** v1 = a complete, evaluated, publicly demoable system. Anything marked **v2** is a stretch goal and must not start until v1 is finished.
 
 ---
 
 ## 0. Changelog
+
+### v0.4 (Phase 4: harness, pre-registered analysis, request handling; approved by the project owner)
+
+Committed **before any held-out test seed is used.** No change to the objective, weights, prompts (`3b-3`), the experiment grid or any replay result: whole-episode fingerprints (A, A+, C, mock B/D; four families, dev seeds 0–1) are identical before and after (the new per-call fields `attempts` and `unconfirmed_usd` excluded), and all 16 pilot-3b3 episodes still replay exactly from the cache.
+
+| Change | Reason | Where |
+|---|---|---|
+| **Primary analysis made exact:** pairing by (family, seed); A-normalization per family and mismatch level; family-stratified percentile bootstrap (10,000 resamples, fixed seed `20261205`, 95%); ties = exactly equal raw scores; per-family normalized **and raw** results with A+ alongside; sensitivity analysis without timed-out pairs | Owner decision (pre-registration) | §9.1 |
+| **Episode time limit** (`harness.episode_timeout_s`, 600 s wall time per LLM episode): past it the planner uses A+ for the current and every later decision; the episode is finished, scored, flagged `timed_out` (with the day), kept in the primary analysis and reported | Owner decision: timed-out episodes are logged and reported, never dropped | §9.1, §9.5 |
+| **Explicit request attempts:** the SDK's own retries are off (`max_retries=0`); the client retries itself and logs **every attempt** (outcome, latency, HTTP status, request id, wait, retry-after) in the decision record and as span events. **Request timeout 45 s** (was 120 s; pilot p95 2.8 s, p99 7.2 s), 2 retries | Owner request; the 186 s outlier (v0.3.3) was most likely a silent 120 s timeout plus SDK retry | §8.4 |
+| **Two config hashes:** `decision_config_hash` (everything that can change a decision) and `agent_config_hash` (the full config). Replays and comparisons check the decision hash; runs recorded before v0.4 are checked by their legacy full hash, rebuilt with the old transport settings | Owner decision: transport settings must not invalidate replays | §8.4 |
+| **Unconfirmed spend:** an attempt that times out or loses its connection may still be billed; its worst-case cost stays in the cost meter as unconfirmed spend (counted against the cap, reported separately). HTTP error responses are assumed unbilled | Conservative cost cap | §9.5 |
+| **Experiment harness** (`experiments/`): episodes run in parallel threads with one shared, thread-safe client, response cache and cost meter; append-only results per run ID, resumable; spend ledger across resumes; test seeds refused without `--allow-test-seeds`; estimates from measured episodes | §13 Phase 4 | §9.5, §9.6 |
+| **C needs ≥ 60 rollouts per decision** (successive halving gives each of the 60 library plans one rollout); the harness refuses C below that. **Open, owner decision pending:** the budget sweep lists C at 25 and 50 | Finding (Phase 4 smoke run) | §9.4 |
+| **Mock LLM scales its screen to the remaining rollout budget** (unchanged at 100) | The budget sweep needs a mock D that runs at 25 | §8.4 |
+| **CI evals** on a committed fixture of cached dev-seed responses (2 Sonnet episodes, 41 responses, no prompt text; gitleaks-clean) and a GitHub Actions workflow (ruff, pyright, pytest, evals, gitleaks) | §13 Phase 4 acceptance | §13 |
 
 ### v0.3.3 (Phase 3c: MCP server, parity test, tracing; approved by the project owner)
 
@@ -323,7 +339,8 @@ Explicit bounded, **staged** loop: code calls the tools, the LLM only chooses (f
 - One `LLMClient` interface (`agents/llm_clients.py`) with backends: **mock** (deterministic, for tests and smoke runs; the default) and **hosted**: the Anthropic API through the official `anthropic` Python SDK (`agents/anthropic_client.py`). A **local** open-weights backend is optional and later (v0.3.2).
 - Models (v0.3.2): **`claude-sonnet-5-5` with thinking off** (primary, fixed after the Phase 3b pilot) and **`claude-haiku-5-5`** (secondary arm). `claude-opus-5-5` stays in config but out of experiments for now (it cannot turn thinking off and always runs adaptive thinking). Model ids, prices (with source and date), effort and thinking settings live in `config/agent.yaml`; every result file records the requested and served model, the SDK and API versions, prices, real token counts and computed cost.
 - Hosted requests use structured outputs (JSON schema) for every reply, no sampling parameters (these models reject them), thinking off by default (Sonnet 5.5: `between_tools`; Haiku 5.5: `disabled`), an explicit effort level, and prompt caching on the static system block (plus the conversation so far when D will extend it). No server-side refusal fallback. Thinking content, if thinking is enabled, is never stored, logged or shown; only that it was on and its token count.
-- Transient API errors that survive the SDK's retries count as backend errors (retry, then A+ fallback, §8.2); configuration, authentication, permission and billing errors stop the run.
+- **Requests (v0.4).** The SDK's own retries are off; the client makes up to 1 + `http_retries` (2) attempts with a `request_timeout_s` (45 s) timeout each. It retries connection errors and timeouts, and HTTP 408, 409, 429 and ≥ 500 (overridden by an `x-should-retry` header). The wait is the server's `retry-after-ms` / `retry-after` (capped at `retry_after_max_s`, 60 s), else `min(0.5 · 2^i, 8)` s minus up to 25% seeded jitter. Every attempt is logged (outcome, latency, status, request id, retryable, retry-after, wait). A call whose attempts all fail is a backend error (retry, then A+ fallback, §8.2); configuration, authentication, permission and billing errors stop the run.
+- **Config hashes (v0.4).** `decision_config_hash` covers every agent setting that can change a decision: `rule_controller`, `static_rule`, `search` (incl. `rollout_budget`), `plan_library`, and `llm` (`backend`, `model`, `temperature`, `max_tokens`, `prompt_version`, `prompt_significant_digits`, **`max_retries`** (invalid-output retries before A+), `max_llm_calls_per_decision`, `max_tool_calls_per_decision`, `plans_per_proposal_min/max`, `revision_rounds`, `revision_plans_max`, `history_days`, `compare_score_decimals`, `compare_ml_decimals`, and under `hosted`: `thinking`, `effort`, `max_tokens_by_step`, `thinking_allowance_tokens`, `cache_ttl`, `cache_conversation`, and per model `thinking_off`, `max_prompt_tokens`). It excludes **transport** settings (`request_timeout_s`, `http_retries`, `retry_backoff_initial_s`, `retry_backoff_max_s`, `retry_jitter_frac`, `retry_jitter_seed`, `retry_after_max_s`, `cost_cap_usd`, `worst_case_chars_per_token`) and **accounting** settings (`api_key_env`, `env_file`, `pricing_source`, `pricing_checked`, `llm.cache_path`, per-model prices). `agent_config_hash` covers the whole config. Tests pin both lists.
 - The API key comes from `ANTHROPIC_API_KEY` in the environment or the git-ignored `.env` (`.env.example` lists it without a value); it is never printed, logged or written.
 - All LLM responses are cached by (prompt hash, model, params) for replay. Live hosted responses are not deterministic.
 
@@ -340,8 +357,14 @@ Explicit bounded, **staged** loop: code calls the tools, the LLM only chooses (f
 
 - **Comparison:** Variant D vs Variant C.
 - **Condition:** moderate mismatch, all four scenario families, held-out test seeds, 100-rollout budget per decision, model **`claude-sonnet-5-5` with thinking off** (v0.3.2; was "local model"). Fixed after the Phase 3b pilot (dev seed 0): 228/228 valid replies, no runaways, retries or fallbacks; adaptive thinking barely thought at effort medium (134 tokens per B episode, none on D) and had 4 runaways.
-- **Metric:** episode objective score (§9.2), paired by seed.
-- **Report:** mean paired difference with 95% bootstrap confidence interval, and win/tie/loss counts.
+- **Metric:** episode objective score (§9.2), paired by (family, seed): D and C play the identical world (same world config hash, checked). 4 families × 30 test seeds = 120 pairs.
+- **Normalization (v0.4):** each score is divided by Variant A's mean raw score on the 10 development seeds for the same family and mismatch level (A's score depends on the mismatch level because the true world does).
+- **Estimate:** mean over all 120 pairs of the normalized difference D − C (negative = D better).
+- **Interval (v0.4):** 95% percentile bootstrap, **stratified by family**: each of 10,000 resamples draws each family's 30 pairs with replacement within that family and takes the pooled mean; numpy generator seeded `20261205` (`config/experiments.yaml: analysis`).
+- **Win/tie/loss (v0.4):** per pair, on raw scores; a tie only when the scores are exactly equal.
+- **Timed-out episodes (v0.4):** an LLM episode that exceeds its wall-time limit (§9.5) uses A+ for its remaining decisions, is scored and flagged `timed_out`, and **stays in the primary analysis**. **Sensitivity analysis:** the same estimate, interval and counts without the pairs whose D episode timed out. The number of timed-out episodes is reported per variant and family.
+- **Reported alongside (v0.4):** per family, the normalized and **raw (unnormalized)** mean scores of D, C and A+, the mean raw terms, D − C with its own bootstrap interval (seed `[20261205, family index]`) and W/T/L; A's reference values; and LLM rates (fallback, timeout, invalid and retried calls, attempts, tokens, time and cost per episode).
+- **Rules:** the analysis refuses incomplete pairing; an analysis over development seeds is labelled "dev (not results)". Implemented in `experiments/analysis.py`; changing any of the above needs owner approval.
 - Everything else is secondary or exploratory and labelled as such.
 
 ### 9.2 Objective (lower is better)
@@ -380,7 +403,7 @@ Report LLM calls, tokens, wall-clock time and fallback rate (per variant and per
 - Seeds: 10 development seeds per family for tuning; **30 held-out test seeds** per family × mismatch level for reporting. Never tune on test seeds.
 - Main grid model: the primary model (§9.1: `claude-sonnet-5-5`, thinking off) (v0.3.2).
 - Secondary model arm: B and D with `claude-haiku-5-5` on moderate mismatch, 20 seeds per family (v0.3.2; was "the hosted model"). A small local model is optional and later.
-- Budget sweep (exploratory): D and C at 25 / 50 / 100 / 200 rollouts, moderate mismatch, 10 seeds per family.
+- Budget sweep (exploratory): D and C at 25 / 50 / 100 / 200 rollouts, moderate mismatch, 10 seeds per family. **Open (v0.4):** C cannot run below 60 rollouts per decision (one per library plan); C at 25 and 50 needs an owner decision.
 
 ### 9.5 Compute and cost estimate
 
@@ -388,12 +411,16 @@ Report LLM calls, tokens, wall-clock time and fallback rate (per variant and per
 - Main grid (primary model `claude-sonnet-5-5`, thinking off): 2 LLM variants × 4 families × 3 levels × 30 seeds = 720 episodes; primary analysis alone: D × 4 families × 30 seeds = 120 episodes. Secondary Haiku arm: 160 episodes.
 - **Cost model (v0.3.2):** cost per call = Σ tokens × published price per token type (uncached input, 5-minute and 1-hour cache writes, cache reads, output including thinking), from the API's reported usage and the prices in `config/agent.yaml` (with source and date). Projections use measured per-episode cost and runtime from the Phase 3b pilot (dev seeds only), not assumptions.
 - **Cost controls (v0.3.2):** every hosted run prints a token and cost estimate before any call and runs only with explicit confirmation; a **hard cost cap per run ID** (config, default $5, counted across resumes) stops the run cleanly, before any call whose worst-case cost could cross it; the unfinished episode is discarded and a resume (with a higher cap) re-runs it, replaying its earlier calls from the response cache at no cost. Every result file records model, real tokens and computed cost.
+- **Unconfirmed spend (v0.4):** a timed-out or disconnected attempt keeps its worst-case cost as unconfirmed spend (counts against the cap, reported separately); HTTP error responses are assumed unbilled.
+- **Harness (v0.4):** episodes run in parallel threads (`harness.workers`, 4) sharing one thread-safe client, response cache and cost meter. Each LLM episode has a wall-time limit (`harness.episode_timeout_s`, 600 s), checked before each decision and each LLM call: once past it, the planner uses A+ for the current and all later decisions. A call in flight is not cut, so an episode can overrun by up to one call (3 × 45 s plus waits).
 - Simulation cost is negligible (§6).
 - **No full experiment is launched without approval.** Provide the command, number of episodes, estimated LLM calls, runtime and cost first.
 
 ### 9.6 Reporting
 
 Paired differences with intervals, failure rates, fallback rates, and representative **unsuccessful** decisions alongside successes. Log model/version, prompts, config hashes and seeds for every run. Results are resumable (append-only JSONL keyed by run ID).
+
+Each result line (v0.4) records: the episode key (arm, variant, family, mismatch, seed, rollout budget), run ID, git commit and dirty flag, world config hash, decision and full agent config hashes, model metadata, raw score and raw terms, wall time, decisions, `timed_out` and its day, and for LLM variants calls, attempts (timeouts, connection and HTTP errors, waits), tokens, cost, unconfirmed cost, latency percentiles, rollouts and the full decision records.
 
 ### 9.7 Known limitations
 
