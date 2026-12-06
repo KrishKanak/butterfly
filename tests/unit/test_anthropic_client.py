@@ -309,7 +309,7 @@ def test_truncated_reply_is_an_invalid_output(agent_cfg: AgentConfig) -> None:
         client.complete(_request())
 
 
-@pytest.mark.parametrize("status", [429, 500, 529])
+@pytest.mark.parametrize("status", [500, 529])  # 429 to the end stops the run (see below)
 def test_transient_http_errors_go_to_the_planner_retry(agent_cfg: AgentConfig, status: int) -> None:
     err = {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}
     client, meter = _client(agent_cfg, FakeAPI([(status, err)]))
@@ -652,11 +652,65 @@ def test_backoff_is_capped_and_jittered_within_bounds(agent_cfg: AgentConfig) ->
 
 
 def test_long_retry_after_gives_up_instead_of_waiting(agent_cfg: AgentConfig) -> None:
-    api = Steps([(429, _BUSY, {"retry-after": "600"})])
+    api = Steps([(503, _BUSY, {"retry-after": "600"})])
     client, _, slept = _retrying_client(agent_cfg, api)
     with pytest.raises(LLMClientError, match=r"after 1 attempt$") as info:
         client.complete(_request())
     assert slept == [] and info.value.attempts[0].retry_after_s == 600.0
+
+
+# ------------------------------------------------- rate limited to the end: stop the run
+
+
+def test_429_on_every_attempt_stops_the_run(agent_cfg: AgentConfig) -> None:
+    api = Steps([(429, _BUSY, NO_HEADERS)] * 3 + [(200, _message(b_commit(3)), NO_HEADERS)])
+    client, meter, slept = _retrying_client(agent_cfg, api)
+    with pytest.raises(HostedBackendFatalError, match=r"HTTP 429 on every attempt after 3"):
+        client.complete(_request())
+    assert api.n == 3 and len(slept) == 2  # all attempts made, then stop (no 4th call)
+    assert meter.spent_usd == 0.0 and meter.unconfirmed_usd == 0.0 and meter.reserved_usd == 0.0
+
+
+def test_429_with_a_too_long_retry_after_stops_the_run_without_waiting(
+    agent_cfg: AgentConfig,
+) -> None:
+    api = Steps([(429, _BUSY, {"retry-after": "600"})])
+    client, _, slept = _retrying_client(agent_cfg, api)
+    with pytest.raises(HostedBackendFatalError, match=r"HTTP 429 on every attempt after 1"):
+        client.complete(_request())
+    assert slept == [] and api.n == 1
+
+
+def test_429_then_success_is_a_normal_call(agent_cfg: AgentConfig) -> None:
+    api = Steps([(429, _BUSY, NO_HEADERS)] * 2 + [(200, _message(b_commit(3)), NO_HEADERS)])
+    client, _, _ = _retrying_client(agent_cfg, api)
+    response = client.complete(_request())
+    assert [a.outcome for a in response.attempts] == ["http_error", "http_error", "ok"]
+
+
+def test_mixed_failures_ending_in_429_still_go_to_the_planner_retry(
+    agent_cfg: AgentConfig,
+) -> None:
+    """The rule is 'every attempt got 429'; a timeout or 5xx among them keeps the old path."""
+    api = Steps([_timeout(), (429, _BUSY, NO_HEADERS), (429, _BUSY, NO_HEADERS)])
+    client, _, _ = _retrying_client(agent_cfg, api)
+    with pytest.raises(LLMClientError, match=r"HTTP 429\) after 3 attempts$"):
+        client.complete(_request())
+
+
+def test_rate_limited_call_reaches_the_planner_as_a_stop_not_a_fallback(
+    agent_cfg: AgentConfig, world_cfg: WorldConfig, scenarios_cfg: ScenariosConfig
+) -> None:
+    """Through the real planner: D gets 429 on every attempt of its first call. The error
+    propagates out of decide() (the harness stops the run); no A+ fallback is recorded."""
+    api = Steps([(429, _BUSY, NO_HEADERS)] * 3)
+    agent = _hosted_agent(agent_cfg)
+    client, _, _ = _retrying_client(agent, api)
+    ep = make_episode(world_cfg, scenarios_cfg, "drought", "moderate", 0)
+    pol = planner(ep, "D", client, agent, world_cfg)
+    with pytest.raises(HostedBackendFatalError, match="HTTP 429"):
+        pol.decide(first_obs(ep))
+    assert pol.records == [] and api.n == 3
 
 
 def test_x_should_retry_header_overrides_the_status(agent_cfg: AgentConfig) -> None:
@@ -674,6 +728,50 @@ def test_fatal_status_is_not_retried(agent_cfg: AgentConfig) -> None:
     with pytest.raises(HostedBackendFatalError):
         client.complete(_request())
     assert api.n == 1 and meter.reserved_usd == 0.0
+
+
+def _error(kind: str, message: str) -> dict[str, Any]:
+    return {"type": "error", "error": {"type": kind, "message": message}}
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "headers"),
+    [
+        # Insufficient credit / billing (documented: 402 billing_error).
+        (402, _error("billing_error", "Your credit balance is too low"), NO_HEADERS),
+        # A reached org/workspace spend limit (documented: 400 invalid_request_error).
+        (400, _error("invalid_request_error", "spend limit reached"), NO_HEADERS),
+        # Fatal even if the server says the request may be retried.
+        (402, _error("billing_error", "credit"), {"x-should-retry": "true"}),
+        (400, _error("invalid_request_error", "limit"), {"x-should-retry": "true"}),
+        (401, _error("authentication_error", "bad key"), {"x-should-retry": "true"}),
+        (403, _error("permission_error", "denied"), {"x-should-retry": "true"}),
+        # A billing error type is fatal at any status, even a normally retried one.
+        (429, _error("billing_error", "credit"), NO_HEADERS),
+    ],
+)
+def test_billing_and_credential_errors_stop_at_once_without_retry(
+    agent_cfg: AgentConfig, status: int, body: dict[str, Any], headers: dict[str, str]
+) -> None:
+    api = Steps([(status, body, headers)] + [(200, _message(b_commit(3)), NO_HEADERS)] * 3)
+    client, meter, slept = _retrying_client(agent_cfg, api)
+    with pytest.raises(HostedBackendFatalError, match=rf"HTTP {status}"):
+        client.complete(_request())
+    # One attempt, no wait, nothing counted against the cap (an error response is unbilled).
+    assert api.n == 1 and slept == []
+    assert meter.reserved_usd == 0.0 and meter.spent_usd == 0.0 and meter.unconfirmed_usd == 0.0
+
+
+def test_plain_rate_limit_is_still_retried(agent_cfg: AgentConfig) -> None:
+    api = Steps(
+        [
+            (429, _error("rate_limit_error", "slow down"), NO_HEADERS),
+            (200, _message(b_commit(3)), NO_HEADERS),
+        ]
+    )
+    client, _, slept = _retrying_client(agent_cfg, api)
+    response = client.complete(_request())
+    assert [a.outcome for a in response.attempts] == ["http_error", "ok"] and len(slept) == 1
 
 
 def test_every_attempt_reaches_the_decision_record_even_when_all_fail(

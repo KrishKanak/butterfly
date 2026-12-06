@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from agents.anthropic_client import HostedBackendFatalError
 from agents.costs import CostCapReachedError
 from agents.llm_clients import HeuristicMock, LLMClient, LLMRequest, LLMResponse
 from agents.planner import EPISODE_TIMEOUT_REASON
@@ -34,7 +35,15 @@ from experiments.grid import (
 )
 from experiments.policies import c_min_budget, rule_controller
 from experiments.run import main as run_main
-from experiments.runner import EXIT_COST_CAP, RunContext, RunStore, run_all, run_one
+from experiments.runner import (
+    EXIT_COST_CAP,
+    EXIT_FATAL,
+    EXIT_OK,
+    RunContext,
+    RunStore,
+    run_all,
+    run_one,
+)
 from simulation.config import AgentConfig, ExperimentsConfig, ScenariosConfig, WorldConfig
 from simulation.runner import make_episode, run_episode
 from tests.llm_helpers import planner
@@ -197,6 +206,54 @@ def test_cost_cap_stops_the_run_and_discards_the_unfinished_episode(
     assert out.code == EXIT_COST_CAP and out.finished == 1
     assert len(store.done()) == 1 and "cost cap" not in str(store.done())
     assert store.ledger("t")["sessions"][-1]["stop"].startswith("stopped cleanly")
+
+
+class _BillingErrorAfter:
+    """An LLM client whose account runs out of credit after ``n`` replies."""
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+        self.calls = 0
+        self.mock = HeuristicMock()
+
+    def complete(self, request: LLMRequest) -> LLMResponse:
+        self.calls += 1
+        if self.n <= 0:
+            raise HostedBackendFatalError("API error (HTTP 402): billing_error")
+        self.n -= 1
+        return self.mock.complete(request)
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+def test_billing_error_stops_the_run_and_a_rerun_resumes_it(
+    world_cfg: WorldConfig,
+    scenarios_cfg: ScenariosConfig,
+    agent_cfg: AgentConfig,
+    experiments_cfg: ExperimentsConfig,
+    tmp_path: Path,
+    workers: int,
+) -> None:
+    """Out of credit mid-episode: the run stops (EXIT_FATAL), the unfinished episode is not
+    written (no A+ fallback, retry or timeout is recorded for it), and rerunning resumes."""
+    broke = _BillingErrorAfter(14 + 5)  # one B episode (14 calls) and part of the next
+    keys = expand(["B"], ["mock"], ["drought"], ["moderate"], [0, 1, 2, 3, 4, 5], [100])
+    ctx = _ctx(world_cfg, scenarios_cfg, agent_cfg, experiments_cfg, client_for=lambda _a: broke)
+    store = RunStore(tmp_path / "r")
+    out = run_all(keys, ctx, store, workers=workers)
+    assert out.code == EXIT_FATAL and out.message is not None and "402" in out.message
+    done = store.done()
+    assert len(done) == out.finished < len(keys)
+    # Every written episode is clean: no fallbacks, retries or timeouts from the failure.
+    for rec in done.values():
+        assert rec["fallbacks"] == 0 and rec["retried_calls"] == 0 and not rec["timed_out"]
+    # It stopped at once: each worker hit the error once at most, no new episode started.
+    assert broke.calls <= 14 + 5 + workers
+    assert store.ledger("t")["sessions"][-1]["stop"].startswith("stopped: API error")
+    # Credit topped up: the same command resumes and finishes the rest.
+    ctx.client_for = lambda _a: HeuristicMock()
+    again = run_all(keys, ctx, store, workers=workers)
+    assert again.code == EXIT_OK and again.finished == len(keys) - out.finished
+    assert set(store.done()) == set(keys)
 
 
 def test_unexpected_errors_are_not_swallowed(

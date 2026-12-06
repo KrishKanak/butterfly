@@ -33,7 +33,10 @@ Errors: transient failures (rate limits, overload, 5xx, timeouts, connection err
 survive the retries become ``LLMClientError`` (the planner's retry/fallback path,
 SPEC §8.2). Configuration, authentication, permission and billing errors raise
 ``HostedBackendFatalError`` and stop the run: falling back to A+ on every call would silently
-corrupt the results.
+corrupt the results. HTTP 400 (also a reached spend limit), 401, 402 (insufficient credit) and
+403, and any ``billing_error``/``authentication_error``/``permission_error`` body, are fatal on
+the first attempt even if the server sends ``x-should-retry: true``. A call that ends with HTTP
+429 on every attempt (including giving up on a too-long ``retry-after``) also stops the run.
 """
 
 from __future__ import annotations
@@ -64,6 +67,14 @@ from simulation.config import HostedConfig, HostedModelConfig
 
 # HTTP statuses worth the planner's retry (after the SDK's own retries); others are fatal.
 _TRANSIENT_STATUS = frozenset({408, 409, 429})
+# Always fatal, whatever ``x-should-retry`` says: bad request or a reached spend limit (400),
+# authentication (401), billing / insufficient credit (402), permission (403). Retrying these
+# would turn every call into an A+ fallback and silently corrupt the run.
+_FATAL_STATUS = frozenset({400, 401, 402, 403})
+# A call whose every attempt got this status stops the run instead of falling back to A+.
+_RATE_LIMITED = 429
+# Always fatal at any status (e.g. a billing error sent with 429).
+_FATAL_ERROR_TYPES = frozenset({"billing_error", "authentication_error", "permission_error"})
 
 
 class HostedBackendFatalError(RuntimeError):
@@ -174,7 +185,7 @@ class AnthropicClient:
                 settled = True
                 status, request_id = exc.status_code, exc.request_id
                 retryable = _should_retry(exc.response)
-                if not retryable and not _transient(status):
+                if _always_fatal(exc) or (not retryable and not _transient(status)):
                     raise HostedBackendFatalError(
                         f"API error {type(exc).__name__} (HTTP {status}, request "
                         f"{request_id}): {exc.message}"
@@ -225,6 +236,13 @@ class AnthropicClient:
             )
             if wait is None:
                 tried = f"after {len(attempts)} attempt{'s' * (len(attempts) > 1)}"
+                if all(a.status == _RATE_LIMITED for a in attempts):
+                    # Rate limited to the end: stop (resumable) rather than fall back to A+,
+                    # which would put transport-caused decisions into D episodes.
+                    raise HostedBackendFatalError(
+                        f"rate limited: HTTP 429 on every attempt {tried} "
+                        f"(last request {request_id}); rerun the same command to resume"
+                    )
                 raise LLMClientError(
                     f"{failure} {tried}", attempts=tuple(attempts), unconfirmed_usd=unconfirmed
                 )
@@ -313,6 +331,17 @@ class AnthropicClient:
 
 def _transient(status: int) -> bool:
     return status in _TRANSIENT_STATUS or status >= 500
+
+
+def _always_fatal(exc: anthropic.APIStatusError) -> bool:
+    """Config, auth, permission and billing errors stop the run even if the server says the
+    request may be retried: the run must stop and resume later, not fall back to A+."""
+    if exc.status_code in _FATAL_STATUS:
+        return True
+    body: object = exc.body
+    error = cast(dict[str, object], body).get("error") if isinstance(body, dict) else None
+    kind = cast(dict[str, object], error).get("type") if isinstance(error, dict) else None
+    return kind in _FATAL_ERROR_TYPES
 
 
 def _should_retry(response: httpx2.Response) -> bool:
