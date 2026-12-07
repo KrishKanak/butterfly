@@ -2,12 +2,20 @@
 
 > What if an AI agent could test possible futures before making a decision?
 
-**Status:** Project specification · v0.4.1 (supersedes v0.4)
+**Status:** Project specification · v0.4.2 (supersedes v0.4.1)
 **Scope of this version:** v1 = a complete, evaluated, publicly demoable system. Anything marked **v2** is a stretch goal and must not start until v1 is finished.
 
 ---
 
 ## 0. Changelog
+
+### v0.4.2 (Phase 4 scope: budget sweep dropped; approved by the project owner)
+
+Decided **before any budget-sweep episode on test seeds**, from rollout-usage counts only (no score consulted). No change to the objective, weights, prompts, the primary analysis or `decision_config_hash`.
+
+| Change | Reason | Where |
+|---|---|---|
+| **Budget sweep dropped.** The question whether fewer simulated futures hurt D stays open and moves to v2 | In the primary run (`grid-v04`, budget 100) D used a mean of 49.0 rollouts per decision and never more than 60 (1,660 decisions), so a larger budget cannot change what D does; C cannot run below 60 rollouts per decision, so the lower budgets have no matched C comparison | §2, §9.4, §13 |
 
 ### v0.4.1 (transport-only amendment during run A; approved by the project owner)
 
@@ -32,7 +40,7 @@ Committed **before any held-out test seed is used.** No change to the objective,
 | **Two config hashes:** `decision_config_hash` (everything that can change a decision) and `agent_config_hash` (the full config). Replays and comparisons check the decision hash; runs recorded before v0.4 are checked by their legacy full hash, rebuilt with the old transport settings | Owner decision: transport settings must not invalidate replays | §8.4 |
 | **Unconfirmed spend:** an attempt that times out or loses its connection may still be billed; its worst-case cost stays in the cost meter as unconfirmed spend (counted against the cap, reported separately). HTTP error responses are assumed unbilled | Conservative cost cap | §9.5 |
 | **Experiment harness** (`experiments/`): episodes run in parallel threads with one shared, thread-safe client, response cache and cost meter; append-only results per run ID, resumable; spend ledger across resumes; test seeds refused without `--allow-test-seeds`; estimates from measured episodes | §13 Phase 4 | §9.5, §9.6 |
-| **C needs ≥ 60 rollouts per decision** (successive halving gives each of the 60 library plans one rollout); the harness refuses C below that. **Open, owner decision pending:** the budget sweep lists C at 25 and 50 | Finding (Phase 4 smoke run) | §9.4 |
+| **C needs ≥ 60 rollouts per decision** (successive halving gives each of the 60 library plans one rollout); the harness refuses C below that. **Resolved (v0.4.2): moot, the budget sweep is dropped** | Finding (Phase 4 smoke run) | §9.4 |
 | **Mock LLM scales its screen to the remaining rollout budget** (unchanged at 100) | The budget sweep needs a mock D that runs at 25 | §8.4 |
 | **CI evals** on a committed fixture of cached dev-seed responses (2 Sonnet episodes, 41 responses, no prompt text; gitleaks-clean) and a GitHub Actions workflow (ruff, pyright, pytest, evals, gitleaks) | §13 Phase 4 acceptance | §13 |
 
@@ -152,7 +160,7 @@ Under a matched rollout budget and moderate model mismatch, does an LLM planner 
 1. Does simulation access improve an LLM planner over the same LLM without it (D vs B)?
 2. Does a smaller, cheaper model with simulation (Claude Haiku 5.5, D) match or beat the primary model without simulation (Claude Sonnet 5.5, B)? (v0.3.2; a small local model is an optional later comparison.)
 3. How does performance degrade as model mismatch grows (none → moderate → severe), and which variants degrade most gracefully?
-4. Does exploring more futures (rollout budget sweep) justify the extra computation?
+4. Does exploring more futures (rollout budget sweep) justify the extra computation? (v0.4.2: answered descriptively, not by a sweep: at budget 100, D used at most 60 rollouts per decision, so more budget was never binding. Whether fewer futures hurt D is not tested in v1; see §13 v2.)
 
 **Positioning.** Simulation-based planning, model predictive control, digital twins and counterfactual reasoning are established ideas. The contribution is a reproducible, interactive integration of them with a modern LLM agent stack and a controlled, honest evaluation. Do not claim the concept is new.
 
@@ -417,7 +425,7 @@ Report LLM calls, tokens, wall-clock time and fallback rate (per variant and per
 - Seeds: 10 development seeds per family for tuning; **30 held-out test seeds** per family × mismatch level for reporting. Never tune on test seeds.
 - Main grid model: the primary model (§9.1: `claude-sonnet-5-5`, thinking off) (v0.3.2).
 - Secondary model arm: B and D with `claude-haiku-5-5` on moderate mismatch, 20 seeds per family (v0.3.2; was "the hosted model"). A small local model is optional and later.
-- Budget sweep (exploratory): D and C at 25 / 50 / 100 / 200 rollouts, moderate mismatch, 10 seeds per family. **Open (v0.4):** C cannot run below 60 rollouts per decision (one per library plan); C at 25 and 50 needs an owner decision.
+- Budget sweep: **dropped (v0.4.2, owner decision 2026-12-06).** In the primary run (`grid-v04`, rollout budget 100, moderate mismatch, 120 D episodes, 1,660 D decisions) D used a mean of 49.0 rollouts per decision and never more than 60 (0 rollouts ×1, the one fallback; 30 ×20; 40 ×306; 50 ×1,144; 60 ×189; source: `rollouts_used` in `results/experiments/grid-v04/episodes.jsonl`). A larger budget (200) therefore cannot change what D does, and C cannot run below 60 rollouts per decision (one per library plan), so the lower budgets (25, 50) have no matched C comparison. The decision rests on rollout-usage counts only, not on any score, and was made before any sweep episode on test seeds; the only non-100 D episodes are two development-seed estimation episodes in `pilot-4` (seed 1, budgets 25 and 200), not used for it. `grid.sweep_budgets` and `grid.sweep_seeds_per_family` stay in the config, unused.
 
 ### 9.5 Compute and cost estimate
 
@@ -520,6 +528,7 @@ One phase per Claude Code session (or several sessions). Do not start the next p
 - Learned surrogate: train a small neural model of the dynamics, let the agent plan with it, and measure the decision-quality cost (~1–2 weeks).
 - Run the agent on an established water modelling tool (e.g., Pywr or WNTR) via an adapter to test generality (~2 weeks).
 - Amortized capital cost for repairs, so long-lived investments are not undervalued by the 90-day episode (§9.7).
+- Fewer simulated futures (v0.4.2): does D degrade when its rollout budget binds (e.g., 25 or 50 per decision, below the ≤ 60 it used at 100)? Needs a C comparator that works below 60 rollouts (§9.4).
 
 ## 14. Rules for Claude Code
 
