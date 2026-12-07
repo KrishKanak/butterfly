@@ -524,6 +524,24 @@ class ConfirmationConfig(StrictModel):
     ci_level: float = Field(gt=0, lt=1)
 
 
+class ReplayConfig(StrictModel):
+    """Precision of the Phase 5 replay files (SPEC §10). Display only: exact scores are
+    checked on export before anything is rounded."""
+
+    ml_decimals: int = Field(ge=0, le=6)
+    usd_decimals: int = Field(ge=0, le=6)
+    score_decimals: int = Field(ge=0, le=12)
+    frac_decimals: int = Field(ge=0, le=12)
+    fan_quantiles: tuple[float, float]
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        lo, hi = self.fan_quantiles
+        if not 0 <= lo < hi <= 1:
+            raise ValueError("fan_quantiles must satisfy 0 <= low < high <= 1")
+        return self
+
+
 class ExperimentsConfig(StrictModel):
     seeds: SeedsConfig
     gate_mismatch_level: str
@@ -531,6 +549,7 @@ class ExperimentsConfig(StrictModel):
     harness: HarnessConfig
     analysis: AnalysisConfig
     confirmation: ConfirmationConfig
+    replay: ReplayConfig
     objective: ObjectiveConfig
     gate: GateConfig
 

@@ -38,6 +38,10 @@ python -m experiments.confirm results/experiments/confirm-v04/episodes.jsonl --n
 python -m exploratory.replay --run-id <id> --families drought --variants A+ C D --out results/exploratory/<id>.json  # add --allow-test-seeds only with owner approval
 python -m exploratory.findings --rows results/exploratory/<id>.json \
     --episodes results/experiments/<id>/episodes.jsonl --analysis results/analysis/<name>.json
+# Phase 5 replay files for the site ($0, cache-only, exact-match checked; schema in replay/schema.py)
+python -m replay.export --run-id pilot-4 --arm claude-sonnet-5-5 --episodes D:drought:1 --out results/replay/pilot-4
+python -m replay.export --run-id grid-v04 --arm claude-sonnet-5-5 --select fixed-rule \
+    --allow-test-seeds --out web/public/data   # per family: median / largest loss / largest win of D - C
 ```
 
 Layout: `config/` (YAML, units in comments) · `simulation/` (engine, actions, scenarios,
@@ -47,7 +51,7 @@ forecast, mismatch, observation, rollout, runner) · `agents/baselines.py` (Vari
 `agents/context.py` (per-decision registry builder shared by the planner and MCP) ·
 `mcp_server/` (stdio MCP server and session) · `telemetry/tracing.py` (OpenTelemetry spans) ·
 `experiments/` (harness, pre-registered analysis) · `exploratory/` (post-hoc analyses, labelled
-exploratory) · `tests/unit`, `tests/property`, `tests/integration`.
+exploratory) · `replay/` (replay file schema and exporter for the site) · `tests/unit`, `tests/property`, `tests/integration`.
 
 To connect an MCP host (e.g. a desktop AI assistant), register the command
 `<repo>/.venv/bin/python -m mcp_server --family drought --seed 0` with the repository as its
