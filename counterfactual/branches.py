@@ -3,11 +3,17 @@
 Every branch of a decision is simulated from the same snapshot on the same forecast
 samples (common random numbers): sample ``i`` is the identical inflow/demand path for every
 plan. The manager charges each rollout to a budget and refuses to exceed it.
+
+``record_rollouts()`` is an offline hook for the replay exporter (Phase 5): inside it, every
+rollout's day-by-day planning-model records are kept next to its branch, so the site can draw
+the candidate futures. It is off by default and never changes what is simulated or scored.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -26,7 +32,7 @@ from simulation.forecast import Forecast
 from simulation.mismatch import PlanningModel, belief_state
 from simulation.replan import Policy, ReplanRule
 from simulation.rollout import rollout
-from simulation.state import state_hash
+from simulation.state import StepRecord, state_hash
 
 
 class Plan(BaseModel):
@@ -88,6 +94,34 @@ class Branch:
     violations: int
 
 
+@dataclass(frozen=True, slots=True)
+class RolloutTrace:
+    """One recorded rollout: the branch and the planning model's simulated days.
+
+    These are **hypothetical** days under the planner's beliefs, never the true world."""
+
+    branch: Branch
+    records: tuple[StepRecord, ...]
+    handover_offset: int | None  # day offset at which the base policy took over, if it did
+
+
+_RECORDER: ContextVar[list[RolloutTrace] | None] = ContextVar("rollout_recorder", default=None)
+
+
+@contextmanager
+def record_rollouts() -> Generator[list[RolloutTrace]]:
+    """Collect a ``RolloutTrace`` for every rollout simulated in this context (offline only).
+
+    Context-local, so it does not leak into other threads or later calls; nested use records
+    into the innermost list only."""
+    sink: list[RolloutTrace] = []
+    token = _RECORDER.set(sink)
+    try:
+        yield sink
+    finally:
+        _RECORDER.reset(token)
+
+
 class BranchManager:
     """Runs isolated planning-model rollouts of plans from one snapshot."""
 
@@ -142,6 +176,7 @@ class BranchManager:
         """Roll ``plan`` out on the given forecast samples; charges one rollout per sample."""
         self.budget.charge(len(sample_indices))
         obs = self.snapshot.obs
+        sink = _RECORDER.get()
         out: list[Branch] = []
         for i in sample_indices:
             result = rollout(
@@ -172,5 +207,7 @@ class BranchManager:
                 violations=len(result.rejections),
             )
             out.append(branch)
+            if sink is not None:
+                sink.append(RolloutTrace(branch, result.records, result.handover_offset))
         self.branches.extend(out)
         return out
