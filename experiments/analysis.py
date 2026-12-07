@@ -33,6 +33,7 @@ from experiments.grid import (
     LLM_VARIANTS,
     NO_ARM,
     EpisodeKey,
+    confirmation_seeds,
     held_out_seeds,
     parse_seeds,
 )
@@ -249,10 +250,17 @@ def analyse(
             row["raw_terms_mean"]["A+"] = _terms(fa)
             row["A+_pairs"] = len(fa)
         per_family[f] = row
-    test = set(held_out_seeds(exp))
+    test, confirm = set(held_out_seeds(exp)), set(confirmation_seeds(exp))
+    label = (
+        "test"
+        if seed_set <= test
+        else "confirmation"
+        if seed_set <= confirm
+        else "dev (NOT RESULTS: development seeds)"
+    )
     return {
         "analysis": "D vs C, paired by (family, seed), A-normalized (SPEC v0.4 §9.1)",
-        "seed_set": "test" if seed_set <= test else "dev (NOT RESULTS: development seeds)",
+        "seed_set": label,
         "arm": arm,
         "mismatch": mismatch,
         "rollout_budget": budget,

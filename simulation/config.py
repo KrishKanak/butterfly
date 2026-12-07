@@ -427,12 +427,17 @@ class SeedsConfig(StrictModel):
     dev: tuple[int, ...] = Field(min_length=1)
     test_first: int
     test_per_family: int = Field(ge=1)
+    confirm_first: int
+    confirm_per_family: int = Field(ge=1)
 
     @model_validator(mode="after")
     def _disjoint(self) -> Self:
         test = range(self.test_first, self.test_first + self.test_per_family)
-        if any(s in test for s in self.dev):
-            raise ValueError("dev seeds must not overlap held-out test seeds")
+        confirm = range(self.confirm_first, self.confirm_first + self.confirm_per_family)
+        if any(s in test or s in confirm for s in self.dev):
+            raise ValueError("dev seeds must not overlap held-out test or confirmation seeds")
+        if set(test) & set(confirm):
+            raise ValueError("test and confirmation seeds must not overlap")
         return self
 
 
@@ -509,12 +514,23 @@ class AnalysisConfig(StrictModel):
     ci_level: float = Field(gt=0, lt=1)
 
 
+class ConfirmationConfig(StrictModel):
+    """Pre-registered confirmatory analysis of the mismatch none/severe run (SPEC §9.1b)."""
+
+    mismatch_levels: tuple[str, ...] = Field(min_length=1)
+    bootstrap_resamples: int = Field(ge=100)
+    bootstrap_seed: int = Field(ge=0)
+    alpha: float = Field(gt=0, lt=1)
+    ci_level: float = Field(gt=0, lt=1)
+
+
 class ExperimentsConfig(StrictModel):
     seeds: SeedsConfig
     gate_mismatch_level: str
     grid: GridConfig
     harness: HarnessConfig
     analysis: AnalysisConfig
+    confirmation: ConfirmationConfig
     objective: ObjectiveConfig
     gate: GateConfig
 

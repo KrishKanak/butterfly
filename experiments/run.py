@@ -123,7 +123,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--arms", nargs="+", default=[], help="mock | model[:off|:adaptive]")
     ap.add_argument("--families", nargs="+", default=None)
     ap.add_argument("--mismatch", nargs="+", default=None, help="default: the primary level")
-    ap.add_argument("--seeds", default="dev:0", help="dev | test | dev:1-2 | test:0-29 | 3,5")
+    ap.add_argument(
+        "--seeds",
+        default="dev:0",
+        help="dev | test | confirm | dev:1-2 | test:0-29 | confirm:0-29 | 3,5",
+    )
     ap.add_argument("--budgets", nargs="+", type=int, default=None, help="rollouts/decision")
     ap.add_argument("--workers", type=int, default=None)
     ap.add_argument("--episode-timeout", type=float, default=None, help="seconds per episode")

@@ -1,4 +1,5 @@
-"""Episode keys, seed sets and the guard that keeps held-out test seeds out of unapproved runs."""
+"""Episode keys, seed sets and the guard that keeps held-out seeds (test and confirmation)
+out of unapproved runs."""
 
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ EPISODES_FILE = "episodes.jsonl"  # a run's live results; the only file the anal
 
 
 class HeldOutSeedsNotAllowedError(ValueError):
-    """A run asked for held-out test seeds without ``allow_test_seeds``."""
+    """A run asked for held-out (test or confirmation) seeds without ``allow_test_seeds``."""
 
 
 @dataclass(frozen=True, order=True)
@@ -54,15 +55,29 @@ class EpisodeKey:
 
 
 def held_out_seeds(exp: ExperimentsConfig) -> tuple[int, ...]:
+    """The held-out test seeds of the main grid (SPEC §9.4)."""
     first = exp.seeds.test_first
     return tuple(range(first, first + exp.seeds.test_per_family))
 
 
+def confirmation_seeds(exp: ExperimentsConfig) -> tuple[int, ...]:
+    """Fresh held-out seeds for the mismatch none/severe confirmation run (SPEC §9.1b): never
+    used before it, so its worlds are independent of the test seeds that suggested the
+    hypotheses."""
+    first = exp.seeds.confirm_first
+    return tuple(range(first, first + exp.seeds.confirm_per_family))
+
+
 def parse_seeds(spec: str, exp: ExperimentsConfig) -> tuple[int, ...]:
-    """``dev``, ``test``, ``dev:1-2``, ``test:0-9`` (indices into the set) or ``3,5,7``."""
+    """``dev``, ``test``, ``confirm``, ``dev:1-2``, ``test:0-9``, ``confirm:0-29`` (indices into
+    the set) or ``3,5,7``."""
     kind, _, rng = spec.partition(":")
-    if kind in ("dev", "test"):
-        pool = exp.seeds.dev if kind == "dev" else held_out_seeds(exp)
+    if kind in ("dev", "test", "confirm"):
+        pool = {
+            "dev": tuple(exp.seeds.dev),
+            "test": held_out_seeds(exp),
+            "confirm": confirmation_seeds(exp),
+        }[kind]
         if not rng:
             return tuple(pool)
         lo, _, hi = rng.partition("-")
@@ -71,17 +86,21 @@ def parse_seeds(spec: str, exp: ExperimentsConfig) -> tuple[int, ...]:
 
 
 def check_seeds(seeds: Iterable[int], exp: ExperimentsConfig, allow_test_seeds: bool) -> None:
-    """Refuse seeds that are neither development nor test seeds, and test seeds unless the
-    run was explicitly allowed to use them (owner approval, SPEC §9.5)."""
-    dev, test = set(exp.seeds.dev), set(held_out_seeds(exp))
+    """Refuse seeds outside the development, test and confirmation sets, and held-out (test
+    or confirmation) seeds unless the run was explicitly allowed to use them (owner approval,
+    SPEC §9.5; one opt-in for both held-out sets)."""
+    dev = set(exp.seeds.dev)
+    held_out = set(held_out_seeds(exp)) | set(confirmation_seeds(exp))
     seeds = set(seeds)
-    unknown = seeds - dev - test
+    unknown = seeds - dev - held_out
     if unknown:
-        raise ValueError(f"seeds {sorted(unknown)} are neither development nor test seeds")
-    if seeds & test and not allow_test_seeds:
+        raise ValueError(
+            f"seeds {sorted(unknown)} are neither development, test nor confirmation seeds"
+        )
+    if seeds & held_out and not allow_test_seeds:
         raise HeldOutSeedsNotAllowedError(
-            f"seeds {sorted(seeds & test)} are held-out test seeds: pass --allow-test-seeds "
-            "only for an owner-approved run"
+            f"seeds {sorted(seeds & held_out)} are held-out (test or confirmation) seeds: pass "
+            "--allow-test-seeds only for an owner-approved run"
         )
 
 

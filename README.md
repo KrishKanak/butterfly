@@ -32,6 +32,8 @@ python -m experiments.run --run-id <id> --variants B D --arms claude-sonnet-5-5 
     --estimate-from results/hosted/pilot-3b3/episodes.jsonl --cost-cap 3   # prints the estimate; add --yes to run
 python -m experiments.analysis results/experiments/<id>/episodes.jsonl --name <id> --seeds dev:1-2 \
     --arm claude-sonnet-5-5   # D vs C (dev seeds are labelled "not results"; test seeds need approval)
+python -m experiments.confirm results/experiments/confirm-v04/episodes.jsonl --name confirm-v04 \
+    --rows results/analysis/confirm-v04-rows.json   # pre-registered confirmatory run (SPEC §9.1b; confirmation seeds)
 # EXPLORATORY (not pre-registered; hypotheses, not results): $0 cache-only replay, exact-match checked
 python -m exploratory.replay --run-id <id> --families drought --variants A+ C D --out results/exploratory/<id>.json  # add --allow-test-seeds only with owner approval
 python -m exploratory.findings --rows results/exploratory/<id>.json \

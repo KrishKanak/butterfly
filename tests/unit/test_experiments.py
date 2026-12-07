@@ -32,6 +32,7 @@ from experiments.grid import (
     EpisodeKey,
     HeldOutSeedsNotAllowedError,
     check_seeds,
+    confirmation_seeds,
     expand,
     held_out_seeds,
     parse_seeds,
@@ -96,6 +97,25 @@ def test_test_seeds_need_explicit_permission(experiments_cfg: ExperimentsConfig)
     check_seeds(held_out_seeds(exp), exp, allow_test_seeds=True)
     with pytest.raises(ValueError, match="neither"):
         check_seeds([500], exp, allow_test_seeds=True)
+
+
+def test_confirmation_seeds_are_fresh_and_need_the_same_permission(
+    experiments_cfg: ExperimentsConfig,
+) -> None:
+    """SPEC §9.1b: seeds 2000-2029, disjoint from dev and test seeds, behind the same opt-in."""
+    exp = experiments_cfg
+    confirm = confirmation_seeds(exp)
+    assert confirm == tuple(range(2000, 2030))
+    assert not set(confirm) & (set(exp.seeds.dev) | set(held_out_seeds(exp)))
+    assert parse_seeds("confirm:0-1", exp) == (2000, 2001)
+    assert parse_seeds("confirm", exp) == confirm
+    with pytest.raises(HeldOutSeedsNotAllowedError):
+        check_seeds([2000], exp, allow_test_seeds=False)
+    check_seeds(confirm, exp, allow_test_seeds=True)
+    with pytest.raises(ValueError, match="neither"):
+        check_seeds([2030], exp, allow_test_seeds=True)
+    with pytest.raises(ValueError, match="must not overlap"):
+        exp.seeds.model_validate({**exp.seeds.model_dump(), "confirm_first": 1010})
 
 
 def test_cli_refuses_test_seeds_and_too_small_c_budgets(

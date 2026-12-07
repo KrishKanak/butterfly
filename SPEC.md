@@ -9,12 +9,15 @@
 
 ## 0. Changelog
 
-### v0.4.2 (Phase 4 scope: budget sweep dropped; approved by the project owner)
+### v0.4.2 (Phase 4 scope: confirmatory run, budget sweep dropped; approved by the project owner)
 
-Decided **before any budget-sweep episode on test seeds**, from rollout-usage counts only (no score consulted). No change to the objective, weights, prompts, the primary analysis or `decision_config_hash`.
+The budget sweep was dropped **before any budget-sweep episode on test seeds**, from rollout-usage counts only (no score consulted). The confirmatory run (§9.1b) is registered and tagged `prereg-v04.2` **before any episode at mismatch none or severe**. No change to the objective, weights, prompts, the primary analysis, `decision_config_hash` or any replay result.
 
 | Change | Reason | Where |
 |---|---|---|
+| **Pre-registered confirmatory run at mismatch none and severe** (§9.1b): hypotheses H1–H6 from the exploratory analysis of run A, Holm–Bonferroni at α = 0.05, mechanism checks M1–M3, analysis code `experiments/confirm.py`; committed and tagged `prereg-v04.2` before any none or severe episode | Owner decision after run A, run B and the exploratory analysis | §9.1b |
+| **Confirmation seeds 2000–2029** (`seeds.confirm_first`, `confirm_per_family`), never used before; behind the same opt-in as test seeds; `--seeds confirm:0-29` | Independent worlds: test-seed worlds are identical across mismatch levels and suggested the hypotheses | §9.1b, §9.4 |
+| **Mismatch none and severe run on confirmation seeds without B**, instead of on test seeds with B and D | Owner decision (cost; B vs D answered at moderate) | §9.4 |
 | **Budget sweep dropped.** The question whether fewer simulated futures hurt D stays open and moves to v2 | In the primary run (`grid-v04`, budget 100) D used a mean of 49.0 rollouts per decision and never more than 60 (1,660 decisions), so a larger budget cannot change what D does; C cannot run below 60 rollouts per decision, so the lower budgets have no matched C comparison | §2, §9.4, §13 |
 
 ### v0.4.1 (transport-only amendment during run A; approved by the project owner)
@@ -389,6 +392,45 @@ Explicit bounded, **staged** loop: code calls the tools, the LLM only chooses (f
 - **Rules:** the analysis refuses incomplete pairing; an analysis over development seeds is labelled "dev (not results)". Implemented in `experiments/analysis.py`; changing any of the above needs owner approval.
 - Everything else is secondary or exploratory and labelled as such.
 
+### 9.1b Pre-registered confirmatory run: mismatch none and severe (v0.4.2)
+
+**Origin and status.** These hypotheses come from an **exploratory, post-hoc** analysis of run A (`grid-v04`, moderate mismatch, test seeds 1000–1029; `exploratory/`, committed `c79745a`). They are registered here, and tagged `prereg-v04.2`, **before any episode at mismatch none or severe is run**, as **confirmatory** tests. Nothing about D, C, the objective, the prompts or the budget changes.
+
+**Run.** Run ID `confirm-v04`: variants A, A+, C and D (no B), mismatch `none` and `severe`, all 4 families × **30 fresh confirmation seeds (2000–2029)**, rollout budget 100, `claude-sonnet-5-5` with thinking off, harness rules as in v0.4.1 (stop rules §8.4; D episodes with backend-error fallbacks are re-run, §9.1). The confirmation seeds were never used before this run: their worlds are independent of the test seeds that suggested the hypotheses (a seed's world is identical at every mismatch level, and in drought and demand surge A+ does not depend on the mismatch level at all, so re-using test seeds would have re-tested the same worlds). They sit behind the same opt-in as test seeds (`--allow-test-seeds`). Cost estimated from the 120 grid-v04 D episodes: 240 D episodes, ~6,670 calls, ~$37.4, ~1.0 h with 4 workers; A, A+ and C cost nothing.
+
+**Statistics (all hypotheses; `experiments/confirm.py`, `confirmation` in `config/experiments.yaml`).** Scores are normalized per family and mismatch level by Variant A's mean raw score on the 10 development seeds (as §9.1). For each hypothesis h: the paired mean normalized difference over the family's 30 seeds; a percentile bootstrap with 10,000 resamples of the pairs (numpy generator seeded `[20261206, h]`), reported with its 95% interval; a **one-sided p-value** = the share of resampled means on the wrong side of 0 or at 0, floored at 1/10,000. **Holm–Bonferroni across H1–H6 at family-wise α = 0.05.** Win/tie/loss counts on raw scores (tie = exactly equal). The analysis refuses an incomplete run (every D, C and A+ episode at both levels) and any D episode with a backend-error fallback (§9.1: re-run it first). No hypothesis is dropped or added after the first episode.
+
+| # | Hypothesis (direction) | Level | Comparison | Basis (exploratory, run A, moderate mismatch) |
+|---|---|---|---|---|
+| H1 | D scores worse than C in **drought** (mean normalized D − C > 0) | none | D vs C, drought | +0.063 [+0.039, +0.093], 28 of 30 seeds lost; the D − C spend gap appears for every sign of every mismatch error |
+| H2 | Same as H1 | severe | D vs C, drought | as H1 |
+| H3 | A+ scores better than C in **demand surge** (A+ − C < 0) | none | A+ vs C, demand_surge | A+ best of A+/C/D on 28 of 30 seeds |
+| H4 | A+ scores better than D in **demand surge** (A+ − D < 0) | none | A+ vs D, demand_surge | as H3 |
+| H5 | Same as H3 | severe | A+ vs C, demand_surge | as H3 |
+| H6 | Same as H4 | severe | A+ vs D, demand_surge | as H3 |
+
+**Pre-specified mechanism checks (reported at each level, not in the Holm family).**
+- **M1 (drought):** D's mean spend exceeds C's (paired difference, bootstrap 95% interval, generator `[20261206, 100 + level index]`); the number of episodes in which D and C start `pressure_mgmt`.
+- **M2 (demand surge):** mean restriction level before the true surge onset (hidden world data, offline only) is ordered A+ > C > D; seeds whose surge starts on day 0 are skipped and counted.
+- **M3 (all four families pooled):** C beats D in more than half of the non-tied pairs (exact one-sided sign test). Basis: 78 of 118 non-tied pairs at moderate mismatch.
+
+M1's repair counts and M2 need what each policy did, which the A+ and C result lines do not record; they come from an exact, cache-only replay of the run (`exploratory.replay`, which stops on any score or action mismatch), passed to the analysis with `--rows`.
+
+**Not hypothesized.** No directional prediction for pipe failure or combined (heavy-tailed, driven by rare essential-shortfall events: at moderate mismatch the 5 largest pairs carry ~60% of the absolute difference), and none for how D − C changes between levels; both are reported descriptively with intervals (secondary question 3). Levels are compared across seed sets (moderate on test seeds, none and severe on confirmation seeds), so a change between levels mixes the mismatch effect with the seed sets; this is stated wherever such a change is reported.
+
+**Interpretation rules.** A hypothesis is supported only if it survives Holm. A hypothesis that does not is reported as "not supported", not as evidence of no difference. All results are reported with equal prominence whether they support or contradict the hypotheses (§2).
+
+**Commands.**
+```bash
+python -m experiments.run --run-id confirm-v04 --variants A A+ C D --arms claude-sonnet-5-5 \
+    --mismatch none severe --seeds confirm:0-29 --allow-test-seeds \
+    --estimate-from results/experiments/grid-v04/episodes.jsonl --cost-cap 50 [--yes]
+python -m exploratory.replay --run-id confirm-v04 --families drought demand_surge \
+    --variants A+ C D --allow-test-seeds --out results/analysis/confirm-v04-rows.json
+python -m experiments.confirm results/experiments/confirm-v04/episodes.jsonl \
+    --name confirm-v04 --rows results/analysis/confirm-v04-rows.json
+```
+
 ### 9.2 Objective (lower is better)
 
 Raw score = Σ weight × term ÷ scale, with fixed physical scales derived from config. Reported episode scores divide the raw score by Variant A's (rule controller) mean raw score on development seeds for the same family (1.0 = as good as A). Planning uses the raw score; dividing by a positive constant never changes a ranking. Planning rollouts run to the end of the episode, so plans and episodes are scored by the same objective.
@@ -422,7 +464,8 @@ Report LLM calls, tokens, wall-clock time and fallback rate (per variant and per
 
 - Scenario families: drought, demand surge, pipe failure, combined.
 - Mismatch levels: none, moderate, severe.
-- Seeds: 10 development seeds per family for tuning; **30 held-out test seeds** per family × mismatch level for reporting. Never tune on test seeds.
+- Seeds: 10 development seeds per family for tuning; **30 held-out test seeds** per family × mismatch level for reporting. Never tune on test seeds. **30 confirmation seeds (2000–2029)** per family for the §9.1b confirmatory run only (v0.4.2).
+- Mismatch none and severe (v0.4.2): run as the §9.1b confirmatory run on the confirmation seeds, with A, A+, C and D; **B is not run at none or severe**, so secondary question 3 covers A, A+, C and D. The main grid on test seeds is moderate mismatch only.
 - Main grid model: the primary model (§9.1: `claude-sonnet-5-5`, thinking off) (v0.3.2).
 - Secondary model arm: B and D with `claude-haiku-5-5` on moderate mismatch, 20 seeds per family (v0.3.2; was "the hosted model"). A small local model is optional and later.
 - Budget sweep: **dropped (v0.4.2, owner decision 2026-12-06).** In the primary run (`grid-v04`, rollout budget 100, moderate mismatch, 120 D episodes, 1,660 D decisions) D used a mean of 49.0 rollouts per decision and never more than 60 (0 rollouts ×1, the one fallback; 30 ×20; 40 ×306; 50 ×1,144; 60 ×189; source: `rollouts_used` in `results/experiments/grid-v04/episodes.jsonl`). A larger budget (200) therefore cannot change what D does, and C cannot run below 60 rollouts per decision (one per library plan), so the lower budgets (25, 50) have no matched C comparison. The decision rests on rollout-usage counts only, not on any score, and was made before any sweep episode on test seeds; the only non-100 D episodes are two development-seed estimation episodes in `pilot-4` (seed 1, budgets 25 and 200), not used for it. `grid.sweep_budgets` and `grid.sweep_seeds_per_family` stay in the config, unused.
