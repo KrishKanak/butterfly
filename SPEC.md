@@ -9,6 +9,16 @@
 
 ## 0. Changelog
 
+### v0.5 (Phase 5 scope: site pages; approved by the project owner)
+
+Site scope only. No change to the engine, objective, weights, prompts, analyses, `decision_config_hash` or any result.
+
+| Change | Reason | Where |
+|---|---|---|
+| **Animated 2D city view and planner race added as v1 site items**: replays of exported episodes only (A+, C and D on the same world, shared day scrubber), no live simulation | Owner decision; cheap because both reuse the exports and the World page | §10, §13 |
+| **Live what-if mode recorded as a v2 extension** (simulator in the browser via Pyodide); v1 stays replay-only | Owner decision after a feasibility check (measurements in §13 v2) | §10, §13 |
+| **Phase 5 page order:** Results, Agent console, World, Timeline explorer, city view and race, polish | Owner decision: a usable site before the fan charts | §13 |
+
 ### v0.4.2 (Phase 4 scope: confirmatory run, budget sweep dropped; approved by the project owner)
 
 The budget sweep was dropped **before any budget-sweep episode on test seeds**, from rollout-usage counts only (no score consulted). The confirmatory run (§9.1b) is registered and tagged `prereg-v04.2` **before any episode at mismatch none or severe**. No change to the objective, weights, prompts, the primary analysis, `decision_config_hash` or any replay result.
@@ -502,6 +512,10 @@ Static site that loads versioned replay JSON produced by the exporter.
 - **Timeline explorer:** branching tree per decision; side-by-side fan charts of the candidate futures; the chosen branch versus what actually happened.
 - **Agent console:** tool calls, rationale, scores and rejected plans, built from traces.
 - **Results:** variant comparison with confidence intervals, mismatch degradation, cost and latency, failure examples.
+- **City view (v0.5):** an animated 2D map of the city water system (reservoir, districts, pipes, imports, restrictions), driven by an episode's recorded daily history.
+- **Planner race (v0.5):** A+, C and D on the same world side by side, from their exports, with one shared day scrubber. Replay only: nothing is simulated in the browser.
+
+Every number the site displays is checked in CI against the exported or analysed source (a numbers-match test per page).
 
 Always visually distinguish **actual simulated history** from **hypothetical branches**, and show uncertainty, rejected plans and failures.
 
@@ -558,7 +572,7 @@ One phase per Claude Code session (or several sessions). Do not start the next p
 | 2 | 1.5–2.5 | Snapshots, branching, evaluation, search baselines (C, C*) | Parent isolation; common random numbers verified; **decision-relevance gate** (below) |
 | 3 | 2.5–4 | Tool registry, mock/local/hosted clients, planner (B, D), decision gate, MCP server, tracing | Mocked tool-call tests; bounded retry + fallback; MCP parity test; traces show every call; end-to-end 90-day demo |
 | 4 | 4–5.5 | Experiment harness, CI evals, main grid, multi-model sub-study | Matched seeds; no hidden-state leakage test; resumable runs; CI passes on cached responses; primary analysis produced |
-| 5 | 5.5–6.5 | Replay exporter + 2D website | Site loads real exported runs; displayed numbers match engine output (automated check) |
+| 5 | 5.5–7.5 | Replay exporter + 2D website: Results, Agent console, World, Timeline explorer, city view and planner race (v0.5), polish | Site loads real exported runs; displayed numbers match engine output (automated check, every page) |
 | 6 | 6.5–7 | Report, README, architecture diagram, demo video, post | Every claim traces to a result file; limitations documented |
 
 **Go/no-go gates**
@@ -571,6 +585,7 @@ One phase per Claude Code session (or several sessions). Do not start the next p
 - Learned surrogate: train a small neural model of the dynamics, let the agent plan with it, and measure the decision-quality cost (~1–2 weeks).
 - Run the agent on an established water modelling tool (e.g., Pywr or WNTR) via an adapter to test generality (~2 weeks).
 - Amortized capital cost for repairs, so long-lived investments are not undervalued by the 90-day episode (§9.7).
+- Live what-if mode (v0.5): run the simulator in the browser so a visitor can play a world against D's recorded decisions or move what-if sliders that re-run C. Preferred route: the Python engine itself under Pyodide in a web worker, so results match the Python engine exactly (checked in CI by replaying exported episodes in the browser and comparing fingerprints); a TypeScript port would need a bit-exact copy of NumPy's seeding and draws and a parity test on every engine change. Measured 2026-12-07 (Python 3, this machine): one 90-day episode takes 2 ms for A or A+ and 0.9 s for C (14 decisions); Pyodide core is about 6.3 MB gzipped (npm `pyodide` 314.0.8) before NumPy and Pydantic; speed under Pyodide not measured (typically 1.5–3× slower). D cannot run live (no API key in the browser); live play shows the world's true parameters to the visitor (~3–5 days).
 - Fewer simulated futures (v0.4.2): does D degrade when its rollout budget binds (e.g., 25 or 50 per decision, below the ≤ 60 it used at 100)? Needs a C comparator that works below 60 rollouts (§9.4).
 
 ## 14. Rules for Claude Code
