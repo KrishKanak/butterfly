@@ -32,6 +32,7 @@ export interface Display {
   satisfaction_decimals: number;
   world_pct_decimals: number;
   factor_decimals: number;
+  fan_plans: number;
 }
 
 export interface Rate {
@@ -171,9 +172,17 @@ export interface AgentDecision {
   evidence: string[]; retries: number; fallback_reason: string | null; rollouts_used: number;
   rollout_budget: number; tool_calls: ToolCall[]; model_calls: ModelCall[]; transcript: Message[];
 }
+export interface Band { lo: number[]; mid: number[]; hi: number[] }
+export interface WebSample {
+  sample_index: number; score: number; storage_ml: number[]; unmet_essential_ml: number[];
+  spend_usd: number[]; handover_day: number | null;
+}
 export interface WebCandidate {
   plan_id: string; chosen: boolean; n_samples: number; mean_score: number; p10_score: number;
   p90_score: number; first_day: number;
+  /** null when the plan has no more samples than examples (the examples are then all of them). */
+  bands: { storage_ml: Band; unmet_essential_ml: Band; spend_usd: Band } | null;
+  examples: WebSample[];
 }
 export interface WebDecision {
   day: number; reason: string; actions: Record<string, unknown>[]; outcomes: string[];

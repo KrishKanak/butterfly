@@ -18,14 +18,15 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, cast
 
 from replay.bundle import Inputs, display_settings, trigger_labels
-from replay.schema import ActualDay, ReplayEpisode
-from simulation.config import load_experiments
+from replay.schema import ActualDay, Band, ReplayEpisode, WebCandidate
+from replay.web import slim_candidate
+from simulation.config import ReplayConfig, load_experiments
 
 MINUS = chr(0x2212)  # the minus sign
 
@@ -393,17 +394,139 @@ def expected_world(full: ReplayEpisode, display: dict[str, int]) -> dict[str, st
     return out
 
 
+# --------------------------------------------------------------------------- timeline explorer
+
+
+def js_str(v: object) -> str:
+    """String(v) as JavaScript writes it (action arguments on the page)."""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if v is None:
+        return "null"
+    if isinstance(v, float):
+        return str(int(v)) if v.is_integer() else repr(v)
+    if isinstance(v, (int, str)):
+        return str(v)
+    return json.dumps(v, separators=(",", ":"))
+
+
+def action_text(a: dict[str, object]) -> str:
+    """Mirror of format.ts actionText: "kind key=value ..."."""
+    args = [f"{k}={js_str(v)}" for k, v in a.items() if k != "kind"]
+    return " ".join([str(a["kind"]), *args])
+
+
+def fan_plans(cands: Sequence[WebCandidate], k: int) -> list[WebCandidate]:
+    """The plans drawn as fans: best ``k`` by mean score (ties by plan id), always including
+    the chosen plan (it replaces the last one). Mirrored in Timeline.tsx."""
+    ranked = sorted(cands, key=lambda c: (c.mean_score, c.plan_id))
+    top = ranked[:k]
+    chosen = next((c for c in cands if c.chosen), None)
+    if chosen is not None and chosen not in top:
+        top = [*top[: k - 1], chosen]
+    return top
+
+
+def band_text(b: Band, i: int, fmt: Callable[[float], str]) -> str:
+    """p10 / median / p90 on one day."""
+    return f"{fmt(b.lo[i])} / {fmt(b.mid[i])} / {fmt(b.hi[i])}"
+
+
+def readout_days(first: int, last: int) -> list[int]:
+    """Days the e2e check reads the fan values at: decision day, middle, last."""
+    return sorted({first, (first + last) // 2, last})
+
+
+def expected_timeline(
+    full: ReplayEpisode, display: dict[str, int], rc: ReplayConfig
+) -> dict[str, object]:
+    """Timeline explorer text for one C or D episode. Fan values are the site's slim bands,
+    computed by replay/web.py from this FULL export (that step is checked against the full
+    samples in tests/unit/test_replay_web.py); everything else comes straight from the export."""
+    md, ud, sd = display["ml_decimals"], display["world_usd_decimals"], display["score_decimals"]
+    triggers = trigger_labels()
+    days = full.actual.days
+    tree: dict[str, str] = {}
+    decisions: dict[str, object] = {}
+
+    def ml(x: float) -> str:
+        return grouped(x, md)
+
+    def money(x: float) -> str:
+        return f"${grouped(x, ud)}"
+
+    for dec in full.decisions:
+        k = f"t-node-{dec.day}"
+        tree[k] = f"day {dec.day}"
+        tree[f"{k}-plans"] = f"{count(len(dec.candidates))} plans"
+        tree[f"{k}-chosen"] = dec.chosen_plan_id or "\u2014"
+        panel: dict[str, str] = {
+            "t-dec-title": f"Decision on day {dec.day}: {triggers.get(dec.reason, dec.reason)}",
+            "t-dec-actions": "; ".join(
+                f"{action_text(a)} ({o})" for a, o in zip(dec.actions, dec.outcomes, strict=True)
+            )
+            or "none",
+            "t-dec-gate": "accepted" if dec.gate_accepted else "rejected",
+            "t-dec-rollouts": count(dec.rollouts_used),
+        }
+        readouts: dict[str, dict[str, str]] = {}
+        if not dec.candidates:
+            panel["t-dec-empty"] = "No plans were simulated at this decision."
+        else:
+            slim = [slim_candidate(c, rc) for c in dec.candidates]
+            for c in sorted(slim, key=lambda c: (c.mean_score, c.plan_id)):
+                ck = f"t-c-{c.plan_id}"
+                panel[f"{ck}-n"] = count(c.n_samples)
+                panel[f"{ck}-mean"] = fixed(c.mean_score, sd)
+                panel[f"{ck}-p10"] = fixed(c.p10_score, sd)
+                panel[f"{ck}-p90"] = fixed(c.p90_score, sd)
+                panel[f"{ck}-status"] = "chosen" if c.chosen else "not chosen"
+            shown = fan_plans(slim, rc.timeline_fan_plans)
+            first = dec.day
+            last = days[-1].day
+            spent_before = days[first - 1].spend_usd if first > 0 else 0.0
+            for rd in readout_days(first, last):
+                i = rd - first
+                r: dict[str, str] = {"t-r-day": f"day {rd}"}
+                for c in shown:
+                    rk = f"t-r-{c.plan_id}"
+                    if c.bands is not None:
+                        b = c.bands
+                        r[f"{rk}-storage"] = band_text(b.storage_ml, i, ml)
+                        r[f"{rk}-unmet"] = band_text(b.unmet_essential_ml, i, ml)
+                        r[f"{rk}-spend"] = band_text(b.spend_usd, i, money)
+                    else:
+                        ex = c.examples
+                        r[f"{rk}-storage"] = "; ".join(ml(x.storage_ml[i]) for x in ex)
+                        r[f"{rk}-unmet"] = "; ".join(ml(x.unmet_essential_ml[i]) for x in ex)
+                        r[f"{rk}-spend"] = "; ".join(money(x.spend_usd[i]) for x in ex)
+                a = days[rd]
+                r["t-r-actual-storage"] = ml(a.storage_ml)
+                r["t-r-actual-unmet"] = ml(a.unmet_essential_ml)
+                r["t-r-actual-spend"] = money(a.spend_usd - spent_before)
+                readouts[str(rd)] = r
+        decisions[str(dec.day)] = {"panel": panel, "readouts": readouts}
+    return {"tree": tree, "decisions": decisions}
+
+
 def console_main(full_dir: Path, out: Path) -> int:
     rc = load_experiments().replay
     manifest = _load(full_dir / "index.json")
     result: dict[str, dict[str, str]] = {}
     world: dict[str, dict[str, str]] = {}
+    timeline: dict[str, object] = {}
     for e in manifest["episodes"]:
         full = ReplayEpisode.model_validate_json((full_dir / e["file"]).read_bytes())
         stem = Path(e["file"]).stem
         world[stem] = expected_world(full, display_settings())
         if e["variant"] in ("B", "D"):
             result[stem] = expected_console(full, display_settings(), rc.score_decimals)
+        if e["variant"] in ("C", "D"):
+            timeline[stem] = expected_timeline(full, display_settings(), rc)
+    out.with_name("expected-timeline.json").write_text(
+        json.dumps(timeline, indent=1, ensure_ascii=False)
+    )
+    print(f"expected timeline text for {len(timeline)} episodes")
     world_out = out.with_name("expected-world.json")
     world_out.write_text(json.dumps(world, indent=1, ensure_ascii=False))
     print(

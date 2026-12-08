@@ -39,7 +39,7 @@
 }
 body { margin: 0; }
 .app { max-width: 1120px; margin: 0 auto; padding: 0 24px 64px; }
-.topnav { display: flex; gap: 20px; align-items: baseline; padding: 16px 0; border-bottom: 1px solid var(--border); }
+.topnav { flex-wrap: wrap; row-gap: 6px; display: flex; gap: 20px; align-items: baseline; padding: 16px 0; border-bottom: 1px solid var(--border); }
 .topnav .brand { font-weight: 700; letter-spacing: 0.06em; }
 .topnav a { color: var(--ink); text-decoration: none; }
 .topnav a[aria-current="page"] { border-bottom: 2px solid var(--series); }
@@ -142,3 +142,39 @@ code { font-family: ui-monospace, monospace; font-size: 0.88em; }
   .daychart { overflow-x: auto; }
   .daychart svg { min-width: 520px; }
 }
+.tree-svg { width: 100%; height: auto; display: block; }
+.tree .trunk { stroke: var(--ink); stroke-width: 3; }
+.tree .stub { stroke: var(--series); stroke-width: 1; stroke-dasharray: 3 2; opacity: 0.7; }
+.tree .stub-chosen { stroke-width: 3; stroke-dasharray: none; opacity: 1; }
+.tree .nodedot { fill: var(--surface); stroke: var(--ink); stroke-width: 2; }
+.tree .node { cursor: pointer; }
+.tree .node-selected .nodedot { fill: var(--ink); }
+.node-list { list-style: none; padding: 0; margin: 8px 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.node-btn { font: inherit; font-size: 0.82rem; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--ink); cursor: pointer; }
+.node-btn.selected { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); font-weight: 600; }
+.metric-switch { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.metric-switch button { font: inherit; font-size: 0.85rem; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--ink); cursor: pointer; }
+.metric-switch button[aria-pressed="true"] { border-color: var(--ink); font-weight: 600; }
+.fans { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.fan { margin: 0; border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; background: var(--surface); }
+.fan-chosen { border: 2px solid var(--ink); }
+.fan svg { width: 100%; height: auto; display: block; }
+.fan figcaption { font-size: 0.82rem; margin-bottom: 2px; }
+.fan .band { fill: var(--series); opacity: 0.18; }
+.fan .median { fill: none; stroke: var(--series); stroke-width: 1.5; stroke-dasharray: 5 3; }
+.fan .example { fill: none; stroke: var(--series); stroke-width: 0.8; opacity: 0.5; stroke-dasharray: 2 2; }
+.fan .example-only { opacity: 0.9; stroke-width: 1.2; }
+.fan .actual { fill: none; stroke: var(--ink); stroke-width: 2; }
+.fan .crosshair { stroke: var(--ink-2); stroke-width: 1; }
+.fan .hit { fill: transparent; }
+.fan-legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 6px 0; }
+.legend .key-actual::before { border-top: 2px solid var(--ink); }
+.legend .key-median::before { border-top: 2px dashed var(--series); }
+.legend .key-band::before { height: 10px; border: none; background: var(--series); opacity: 0.25; }
+.legend .key-example::before { border-top: 1px dotted var(--series); }
+.scrubber { display: flex; align-items: center; gap: 10px; margin: 12px 0 6px; flex-wrap: wrap; }
+.scrubber input { flex: 1 1 240px; }
+.readout .actual-row th, .readout .actual-row td { font-weight: 700; border-top: 2px solid var(--ink); }
+.fan svg .tick { font-size: 10px; fill: var(--ink-2); }
+.fan svg .grid { stroke: var(--grid); }
+.tree-svg .tree-label { font-size: 13px; fill: var(--ink-2); }

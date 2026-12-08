@@ -3,24 +3,29 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from replay.bundle import Inputs, display_settings
 from replay.expected import (
     MINUS,
+    action_text,
     expected,
     expected_console,
+    expected_timeline,
     expected_world,
+    fan_plans,
     fixed,
     grouped,
     musd,
     pct,
+    readout_days,
     seqsum,
     signed,
 )
 from replay.fixture import write
+from replay.schema import WebCandidate
 from simulation.config import (
     AgentConfig,
     ExperimentsConfig,
@@ -158,3 +163,61 @@ def test_world_text_comes_from_the_actual_history(
         assert {k for k in out if k.startswith("w-h-")} >= {"w-h-failure", "w-h-surge"}
         # Nothing hypothetical: no candidate or sample values on the World page.
         assert not any(k.startswith("c-") for k in out)
+
+
+def test_timeline_text_covers_every_decision_and_readout(
+    recorded: dict[str, dict[str, Any]],
+    world_cfg: WorldConfig,
+    scenarios_cfg: ScenariosConfig,
+    agent_cfg: AgentConfig,
+    experiments_cfg: ExperimentsConfig,
+) -> None:
+    rc = experiments_cfg.replay
+    for variant in ("C", "D"):
+        full = _export(recorded[variant], world_cfg, scenarios_cfg, agent_cfg, experiments_cfg)
+        out = expected_timeline(full, display_settings(), rc)
+        tree = cast(dict[str, str], out["tree"])
+        decisions = cast(dict[str, dict[str, Any]], out["decisions"])
+        assert sorted(int(d) for d in decisions) == [d.day for d in full.decisions]
+        for dec in full.decisions:
+            assert tree[f"t-node-{dec.day}-plans"] == f"{len(dec.candidates)} plans"
+            panel = decisions[str(dec.day)]["panel"]
+            readouts = decisions[str(dec.day)]["readouts"]
+            if not dec.candidates:
+                assert "t-dec-empty" in panel and not readouts
+                continue
+            # Every candidate is in the table; the fans are the best k plus the chosen plan.
+            assert sum(k.endswith("-status") for k in panel) == len(dec.candidates)
+            assert list(readouts) == [
+                str(d) for d in readout_days(dec.day, full.actual.days[-1].day)
+            ]
+            first = readouts[str(dec.day)]
+            fans = {k[len("t-r-") : -len("-storage")] for k in first if k.endswith("-storage")}
+            fans.discard("actual")
+            assert len(fans) == min(rc.timeline_fan_plans, len(dec.candidates))
+            chosen = [c.plan_id for c in dec.candidates if c.chosen]
+            assert set(chosen) <= fans
+            # On the decision day nothing has been spent since the decision.
+            assert first["t-r-actual-spend"].startswith("$")
+
+
+def test_fan_plans_always_include_the_chosen_plan() -> None:
+    def cand(pid: str, mean: float, chosen: bool = False) -> WebCandidate:
+        return WebCandidate(
+            plan_id=pid,
+            chosen=chosen,
+            n_samples=1,
+            mean_score=mean,
+            p10_score=mean,
+            p90_score=mean,
+            first_day=0,
+            bands=None,
+            examples=[],
+        )
+
+    cands = [cand("a", 0.1), cand("b", 0.2), cand("c", 0.3), cand("z", 0.9, chosen=True)]
+    assert [c.plan_id for c in fan_plans(cands, 2)] == ["a", "z"]
+    assert [c.plan_id for c in fan_plans(cands, 5)] == ["a", "b", "c", "z"]
+    assert action_text({"kind": "order_import", "volume_ml": 300.0, "days": 30}) == (
+        "order_import volume_ml=300 days=30"
+    )

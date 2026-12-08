@@ -355,6 +355,7 @@ def display_settings() -> dict[str, int]:
         "satisfaction_decimals": rc.world_satisfaction_decimals,
         "world_pct_decimals": rc.world_pct_decimals,
         "factor_decimals": rc.world_factor_decimals,
+        "fan_plans": rc.timeline_fan_plans,
     }
 
 
