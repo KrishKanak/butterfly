@@ -52,6 +52,11 @@ replay:                               # Phase 5 replay exporter (SPEC §10); dis
   results_usd_decimals: 2             # Results page: decimals for API spend ($)
   results_pct_decimals: 1             # Results page: decimals for percentages (%)
   results_seconds_decimals: 1         # Results page: decimals for seconds and per-episode call counts
+  world_ml_decimals: 1                # World page: decimals for water volumes (ML)
+  world_usd_decimals: 0               # World page: decimals for dollar amounts ($)
+  world_satisfaction_decimals: 3      # World page: decimals for satisfaction (0-1 index)
+  world_pct_decimals: 1               # World page: decimals for percentages (hidden-truth errors)
+  world_factor_decimals: 2            # World page: decimals for multiplicative factors (dimensionless)
 
 # SPEC.md §9.2 objective (lower is better), v0.3. Each term is divided by a fixed physical
 # scale derived from config (see counterfactual/evaluate.py:physical_scales):

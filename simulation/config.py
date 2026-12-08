@@ -540,6 +540,11 @@ class ReplayConfig(StrictModel):
     results_usd_decimals: int = Field(ge=0, le=12)
     results_pct_decimals: int = Field(ge=0, le=12)
     results_seconds_decimals: int = Field(ge=0, le=12)
+    world_ml_decimals: int = Field(ge=0, le=12)
+    world_usd_decimals: int = Field(ge=0, le=12)
+    world_satisfaction_decimals: int = Field(ge=0, le=12)
+    world_pct_decimals: int = Field(ge=0, le=12)
+    world_factor_decimals: int = Field(ge=0, le=12)
 
     @model_validator(mode="after")
     def _ordered(self) -> Self:

@@ -18,12 +18,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Iterable
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from replay.bundle import Inputs, display_settings, trigger_labels
-from replay.schema import ReplayEpisode
+from replay.schema import ActualDay, ReplayEpisode
 from simulation.config import load_experiments
 
 MINUS = chr(0x2212)  # the minus sign
@@ -46,6 +47,15 @@ def signed(x: float, d: int, prefix: str = "", suffix: str = "") -> str:
 
 def interval(lo: str, hi: str) -> str:
     return f"[{lo}, {hi}]"
+
+
+TIMES = chr(0x00D7)  # multiplication sign
+
+
+def grouped(x: float, d: int) -> str:
+    """Fixed decimals with thousands separators, e.g. 12,000.0 (mirrors format.ts)."""
+    q = Decimal(x).quantize(Decimal(1).scaleb(-d), rounding=ROUND_HALF_UP)
+    return f"{q:,.{d}f}"
 
 
 def count(n: int) -> str:
@@ -223,7 +233,7 @@ def expected_console(full: ReplayEpisode, display: dict[str, int], score_d: int)
         "c-decisions": count(len(agent.decisions)),
         "c-fallbacks": count(sum(a.source == "fallback" for a in agent.decisions)),
         "c-rollouts": count(sum(a.rollouts_used for a in agent.decisions)),
-        "c-cost": usd(sum(m.cost_usd for a in agent.decisions for m in a.model_calls), ud + 2),
+        "c-cost": usd(seqsum(m.cost_usd for a in agent.decisions for m in a.model_calls), ud + 2),
     }
     by_day = {dec.day: dec for dec in full.decisions}
     triggers = trigger_labels()
@@ -265,16 +275,141 @@ def expected_console(full: ReplayEpisode, display: dict[str, int], score_d: int)
     return out
 
 
+# --------------------------------------------------------------------------- world page
+
+
+def seqsum(xs: Iterable[float]) -> float:
+    """Left-to-right float sum, like JavaScript's reduce. Python's sum() compensates rounding
+    (3.12+), so it can differ from the page in the last bit."""
+    total = 0.0
+    for x in xs:
+        total += x
+    return total
+
+
+def nice(name: str) -> str:
+    return name.replace("_", " ")
+
+
+def day_totals(d: ActualDay) -> dict[str, float]:
+    """Per-day totals over districts; the page sums in the same order (format.ts)."""
+    return {
+        "demand": seqsum(d.demand_essential_ml) + seqsum(d.demand_discretionary_ml),
+        "served": seqsum(d.served_essential_ml) + seqsum(d.served_discretionary_ml),
+    }
+
+
+def expected_world(full: ReplayEpisode, display: dict[str, int]) -> dict[str, str]:
+    """World page text for one episode, from its FULL export. Actual history and hidden
+    truth only; nothing hypothetical."""
+    md, ud = display["ml_decimals"], display["world_usd_decimals"]
+    sd, pd = display["satisfaction_decimals"], display["world_pct_decimals"]
+    fd = display["factor_decimals"]
+    m, days = full.meta, full.actual.days
+
+    def ml(x: float) -> str:
+        return f"{grouped(x, md)} ML"
+
+    def money(x: float) -> str:
+        return f"${grouped(x, ud)}"
+
+    out: dict[str, str] = {
+        "w-score": fixed(m.raw_score, display["score_decimals"]),
+        "w-capacity": ml(m.capacity_ml),
+        "w-final-storage": ml(days[-1].storage_ml),
+        "w-final-budget": money(days[-1].budget_usd),
+        "w-spend": money(days[-1].spend_usd),
+        # The scored totals (unrounded), not sums of the rounded daily values.
+        "w-unmet-essential": ml(m.terms["unmet_essential_ml"]),
+        "w-curtailed": ml(m.terms["curtailed_discretionary_ml"]),
+        "w-imports": ml(seqsum(d.import_received_ml for d in days)),
+        "w-max-restriction": count(max(d.restriction for d in days)),
+    }
+    for i, dist in enumerate(m.district_ids):
+        k = f"w-dist-{dist}"
+        out[f"{k}-demand-ess"] = ml(seqsum(d.demand_essential_ml[i] for d in days))
+        out[f"{k}-served-ess"] = ml(seqsum(d.served_essential_ml[i] for d in days))
+        out[f"{k}-demand-disc"] = ml(seqsum(d.demand_discretionary_ml[i] for d in days))
+        out[f"{k}-served-disc"] = ml(seqsum(d.served_discretionary_ml[i] for d in days))
+    for i, a in enumerate(full.actual.alerts):
+        out[f"w-alert-{i}-day"] = f"day {a.day}"
+        out[f"w-alert-{i}-msg"] = a.message
+    if not full.actual.alerts:
+        out["w-alerts-none"] = "No alerts in this episode."
+    triggers = trigger_labels()
+    decision_reasons = {dec.day: dec.reason for dec in full.decisions}
+    for d in days:
+        k = f"w-day-{d.day}"
+        t = day_totals(d)
+        out[f"{k}-storage"] = grouped(d.storage_ml, md)
+        out[f"{k}-observed"] = grouped(d.observed_storage_ml, md)
+        out[f"{k}-inflow"] = grouped(d.inflow_ml, md)
+        out[f"{k}-demand"] = grouped(t["demand"], md)
+        out[f"{k}-served"] = grouped(t["served"], md)
+        out[f"{k}-unmet"] = grouped(d.unmet_essential_ml, md)
+        out[f"{k}-import"] = grouped(d.import_received_ml, md)
+        out[f"{k}-restriction"] = count(d.restriction)
+        out[f"{k}-satisfaction"] = fixed(d.satisfaction, sd)
+        out[f"{k}-budget"] = money(d.budget_usd)
+        out[f"{k}-spend"] = money(d.spend_usd)
+        if d.day in decision_reasons:
+            out[f"{k}-decision"] = triggers.get(decision_reasons[d.day], decision_reasons[d.day])
+    h = full.hidden_truth
+    mm = h.mismatch
+
+    def num(src: dict[str, object], key: str) -> float:
+        v = src[key]
+        assert isinstance(v, (int, float))
+        return float(v)
+
+    def ival(src: dict[str, object], key: str) -> int:
+        v = src[key]
+        assert isinstance(v, int)
+        return v
+
+    delays = mm["repair_delay_days"]
+    assert isinstance(delays, list)
+    out["w-h-level"] = str(mm["level"])
+    out["w-h-leakage"] = signed(100 * num(mm, "leakage_error"), pd, suffix="%")
+    out["w-h-elasticity"] = signed(100 * num(mm, "elasticity_error"), pd, suffix="%")
+    out["w-h-forecast-bias"] = signed(100 * num(mm, "forecast_bias"), pd, suffix="%")
+    out["w-h-repair-delays"] = ", ".join(
+        f"{nice(r)} +{n} d" for r, n in zip(m.repair_ids, cast(list[int], delays), strict=True)
+    )
+    f, sg = h.failure, h.surge
+    out["w-h-failure"] = (
+        "none"
+        if f is None
+        else f"day {ival(f, 'day')}; leakage +{fixed(100 * num(f, 'leakage_increase'), pd)} "
+        f"points; main capacity {TIMES} {fixed(num(f, 'q_max_factor'), fd)}"
+    )
+    out["w-h-surge"] = (
+        "none"
+        if sg is None
+        else f"days {ival(sg, 'start_day')}\u2013"
+        f"{ival(sg, 'start_day') + ival(sg, 'duration_days') - 1}; "
+        f"demand {TIMES} {fixed(num(sg, 'multiplier'), fd)}"
+    )
+    return out
+
+
 def console_main(full_dir: Path, out: Path) -> int:
     rc = load_experiments().replay
     manifest = _load(full_dir / "index.json")
     result: dict[str, dict[str, str]] = {}
+    world: dict[str, dict[str, str]] = {}
     for e in manifest["episodes"]:
-        if e["variant"] not in ("B", "D"):
-            continue
         full = ReplayEpisode.model_validate_json((full_dir / e["file"]).read_bytes())
         stem = Path(e["file"]).stem
-        result[stem] = expected_console(full, display_settings(), rc.score_decimals)
+        world[stem] = expected_world(full, display_settings())
+        if e["variant"] in ("B", "D"):
+            result[stem] = expected_console(full, display_settings(), rc.score_decimals)
+    world_out = out.with_name("expected-world.json")
+    world_out.write_text(json.dumps(world, indent=1, ensure_ascii=False))
+    print(
+        f"{sum(len(v) for v in world.values())} expected world values for {len(world)} "
+        f"episodes written to {world_out}"
+    )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=1, ensure_ascii=False))
     n = sum(len(v) for v in result.values())

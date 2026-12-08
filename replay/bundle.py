@@ -350,6 +350,11 @@ def display_settings() -> dict[str, int]:
         "pct_decimals": rc.results_pct_decimals,
         "seconds_decimals": rc.results_seconds_decimals,
         "score_decimals": rc.score_decimals,
+        "ml_decimals": rc.world_ml_decimals,
+        "world_usd_decimals": rc.world_usd_decimals,
+        "satisfaction_decimals": rc.world_satisfaction_decimals,
+        "world_pct_decimals": rc.world_pct_decimals,
+        "factor_decimals": rc.world_factor_decimals,
     }
 
 

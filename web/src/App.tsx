@@ -2,14 +2,17 @@ import { useEffect, useState } from "react";
 import { type Bundle, type EpisodeIndex, loadBundle, loadIndex } from "./lib/data";
 import { Console } from "./pages/Console";
 import { Results } from "./pages/Results";
+import { World } from "./pages/World";
 
 type State = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; bundle: Bundle; index: EpisodeIndex | null };
 
-interface Route { page: "results" | "console"; arg: string | null }
+interface Route { page: "results" | "console" | "world"; arg: string | null }
 
 function parseHash(hash: string): Route {
   const [page, arg] = hash.replace(/^#/, "").split("/", 2);
-  return page === "console" ? { page: "console", arg: arg ? decodeURIComponent(arg) : null } : { page: "results", arg: null };
+  const a = arg ? decodeURIComponent(arg) : null;
+  if (page === "console" || page === "world") return { page, arg: a };
+  return { page: "results", arg: null };
 }
 
 export function App() {
@@ -32,6 +35,7 @@ export function App() {
       <nav className="topnav" aria-label="Pages">
         <span className="brand">BUTTERFLY</span>
         {link("results", "Results")}
+        {link("world", "World")}
         {link("console", "Agent console")}
       </nav>
       {state.kind === "ready" && state.bundle.fixture && (
@@ -42,6 +46,9 @@ export function App() {
       {state.kind === "loading" && <p className="status-line">Loading…</p>}
       {state.kind === "error" && <p className="status-line error" role="alert">Could not load the data: {state.message}</p>}
       {state.kind === "ready" && route.page === "results" && <Results bundle={state.bundle} index={state.index} />}
+      {state.kind === "ready" && route.page === "world" && (
+        <World index={state.index} display={state.bundle.display} triggers={state.bundle.triggers} selected={route.arg} />
+      )}
       {state.kind === "ready" && route.page === "console" && (
         <Console index={state.index} display={state.bundle.display} triggers={state.bundle.triggers} selected={route.arg} />
       )}

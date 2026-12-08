@@ -109,6 +109,7 @@ function EpisodeView({ ep, display, triggers, roles }: { ep: WebEpisode; display
           <div><dt>API cost (run's token counts × list prices)</dt><dd data-testid="c-cost">{usd(cost, ud + 2)}</dd></div>
         </dl>
         <p className="small">
+          <a href={`#world/${stem(ep.meta.family + "-" + String(ep.meta.seed) + "-" + ep.meta.variant)}`}>What happened in this world (World page)</a>.{" "}
           Replayed exactly from the run ({ep.meta.run_id}, commit {ep.meta.run_git_commit?.slice(0, 8) ?? DASH}) using
           cached model responses. Token counts and latency are as recorded in the run; cost is computed from those
           token counts at the list prices in config/agent.yaml, not taken from an invoice.

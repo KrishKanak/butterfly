@@ -47,7 +47,8 @@ python -m experiments.secondary results/experiments/grid-v04/episodes.jsonl --na
 python -m experiments.analysis results/experiments/confirm-v04/episodes.jsonl --name levels-none-v04 \
     --mismatch none --seeds confirm   # primary method at another level (descriptive; also: severe)
 python -m replay.bundle --out web/public/data   # results.json: every number with its source field, checked
-python -m replay.expected --out web/e2e/generated/expected-results.json   # expected page text, from the analysis files
+python -m replay.expected --out web/e2e/generated/expected-results.json \
+    --console-full results/replay/grid-v04   # expected page text: Results (analysis files), World and Agent console (full exports)
 ```
 
 The site (`web/`: React, TypeScript, Vite; static, reads only `web/public/data/`):
@@ -56,9 +57,15 @@ The site (`web/`: React, TypeScript, Vite; static, reads only `web/public/data/`
 cd web && npm ci
 npm run dev                                   # http://localhost:5173
 npm run lint && npm run typecheck && npm test # ESLint (strict type-checked), tsc, Vitest
-npm run e2e                                   # Playwright numbers-match check on the production build
-scripts/web_fixture_data.sh                   # (from the repo root) SYNTHETIC data as used in CI; labelled on the site
+npm run e2e                                   # Playwright numbers-match checks (Results, World, Agent console) on the production build
+scripts/web_fixture_data.sh                   # (from the repo root) CI data: SYNTHETIC analysis files (labelled on the site) and one
+                                              # dev-seed world run with the mock model and injected faults (one fallback, one retry)
 ```
+
+Pages: **Results** (pre-registered and secondary results), **World** (`#world/<family>-<seed>-<variant>`: what actually
+happened, day by day, with the hidden world data in a separate labelled panel) and **Agent console**
+(`#console/<family>-<seed>-<B|D>`: tool calls, model calls, rationale, candidate plans). Every displayed number is
+compared in CI with its source.
 
 Layout: `config/` (YAML, units in comments) · `simulation/` (engine, actions, scenarios,
 forecast, mismatch, observation, rollout, runner) · `agents/baselines.py` (Variant A) ·

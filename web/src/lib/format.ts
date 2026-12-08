@@ -72,3 +72,20 @@ export function actionText(a: Record<string, unknown>): string {
   const args = Object.entries(rest).map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`);
   return [String(kind), ...args].join(" ");
 }
+
+/** Fixed decimals with thousands separators, e.g. "12,000.0" (mirrors replay/expected.py). */
+export function grouped(x: number, d: number): string {
+  const [int = "", frac] = x.toFixed(d).split(".");
+  const neg = int.startsWith("-");
+  const body = (neg ? int.slice(1) : int).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${neg ? "-" : ""}${body}${frac === undefined ? "" : `.${frac}`}`;
+}
+
+/** Left-to-right sum (the expected text in Python sums in the same order). */
+export function seqsum(xs: readonly number[]): number {
+  return xs.reduce((s, x) => s + x, 0);
+}
+
+export function nice(name: string): string {
+  return name.replaceAll("_", " ");
+}

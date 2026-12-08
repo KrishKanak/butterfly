@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MINUS, count, fixed, musd, pct, signed, tid } from "./format";
+import { MINUS, count, fixed, grouped, musd, pct, seqsum, signed, tid } from "./format";
 
 describe("format", () => {
   it("rounds half up on the exact binary value, like replay/expected.py", () => {
@@ -18,5 +18,17 @@ describe("format", () => {
     expect(count(1106)).toBe("1,106");
     expect(pct(96 / 1106, 1)).toBe("8.7%");
     expect(tid("primary", "drought", "norm", "A+")).toBe("primary-drought-norm-Aplus");
+  });
+});
+
+describe("grouped and seqsum (World page; mirror replay/expected.py)", () => {
+  it("groups thousands after rounding", () => {
+    expect(grouped(12000, 1)).toBe("12,000.0");
+    expect(grouped(1999.96, 1)).toBe("2,000.0");
+    expect(grouped(1234567.891, 0)).toBe("1,234,568");
+    expect(grouped(0.04, 1)).toBe("0.0");
+  });
+  it("sums left to right", () => {
+    expect(seqsum([0.1, 0.2, 0.3])).toBe(0.1 + 0.2 + 0.3);
   });
 });

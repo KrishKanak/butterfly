@@ -8,7 +8,18 @@ from typing import Any
 import pytest
 
 from replay.bundle import Inputs, display_settings
-from replay.expected import MINUS, expected, expected_console, fixed, musd, pct, signed
+from replay.expected import (
+    MINUS,
+    expected,
+    expected_console,
+    expected_world,
+    fixed,
+    grouped,
+    musd,
+    pct,
+    seqsum,
+    signed,
+)
 from replay.fixture import write
 from simulation.config import (
     AgentConfig,
@@ -115,3 +126,35 @@ def test_console_text_comes_from_the_full_export(
             display_settings(),
             rc.score_decimals,
         )
+
+
+def test_grouped_and_seqsum() -> None:
+    # Same cases as web/src/lib/format.test.ts.
+    assert grouped(12000, 1) == "12,000.0"
+    assert grouped(1999.96, 1) == "2,000.0"
+    assert grouped(1234567.891, 0) == "1,234,568"
+    assert seqsum([0.1, 0.2, 0.3]) == 0.1 + 0.2 + 0.3
+
+
+def test_world_text_comes_from_the_actual_history(
+    recorded: dict[str, dict[str, Any]],
+    world_cfg: WorldConfig,
+    scenarios_cfg: ScenariosConfig,
+    agent_cfg: AgentConfig,
+    experiments_cfg: ExperimentsConfig,
+) -> None:
+    for variant in ("A+", "C", "D"):
+        full = _export(recorded[variant], world_cfg, scenarios_cfg, agent_cfg, experiments_cfg)
+        out = expected_world(full, display_settings())
+        days = full.actual.days
+        assert sum(k.startswith("w-day-") and k.endswith("-storage") for k in out) == len(days)
+        md = experiments_cfg.replay.world_ml_decimals
+        assert out[f"w-day-{days[-1].day}-storage"] == grouped(days[-1].storage_ml, md)
+        assert out["w-final-storage"] == f"{grouped(days[-1].storage_ml, md)} ML"
+        assert out["w-capacity"] == f"{grouped(full.meta.capacity_ml, md)} ML"
+        assert len([k for k in out if k.startswith("w-dist-")]) == 4 * len(full.meta.district_ids)
+        # Hidden truth: present, and only under its own w-h- ids.
+        assert out["w-h-level"] == full.hidden_truth.mismatch["level"]
+        assert {k for k in out if k.startswith("w-h-")} >= {"w-h-failure", "w-h-surge"}
+        # Nothing hypothetical: no candidate or sample values on the World page.
+        assert not any(k.startswith("c-") for k in out)

@@ -27,6 +27,11 @@ export interface Display {
   pct_decimals: number;
   seconds_decimals: number;
   score_decimals: number;
+  ml_decimals: number;
+  world_usd_decimals: number;
+  satisfaction_decimals: number;
+  world_pct_decimals: number;
+  factor_decimals: number;
 }
 
 export interface Rate {
@@ -177,9 +182,28 @@ export interface WebDecision {
 export interface EpisodeMeta {
   run_id: string; variant: string; arm: string; family: string; mismatch: string; seed: number;
   rollout_budget: number; raw_score: number; run_git_commit: string | null; exporter_git_commit: string | null;
+  terms: Record<string, number>;
+  capacity_ml: number; initial_budget_usd: number; district_ids: string[]; repair_ids: string[]; episode_days: number;
+}
+export interface ActualDay {
+  day: number; storage_ml: number; observed_storage_ml: number; inflow_ml: number;
+  demand_essential_ml: number[]; demand_discretionary_ml: number[];
+  served_essential_ml: number[]; served_discretionary_ml: number[];
+  unmet_essential_ml: number; unmet_discretionary_ml: number; curtailed_discretionary_ml: number;
+  import_received_ml: number; restriction: number; satisfaction: number; budget_usd: number;
+  spend_usd: number; failure_event: boolean; repairs_completed: string[];
+}
+export interface Alert { day: number; kind: string; message: string }
+export interface HiddenTruth {
+  notice: string;
+  mismatch: { level: string; leakage_error: number; elasticity_error: number; forecast_bias: number; repair_delay_days: number[] };
+  surge: { start_day: number; duration_days: number; multiplier: number } | null;
+  failure: { day: number; leakage_increase: number; q_max_factor: number } | null;
 }
 export interface WebEpisode {
   replay_version: 1; web_version: 1; meta: EpisodeMeta; decisions: WebDecision[];
+  actual: { days: ActualDay[]; alerts: Alert[] };
+  hidden_truth: HiddenTruth;
   agent: { model: string; prompt_version: string; system_prompt: string | null; decisions: AgentDecision[] } | null;
 }
 
