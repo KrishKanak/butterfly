@@ -88,6 +88,8 @@ export interface Bundle {
   bundle_version: 1;
   fixture: boolean;
   display: Display;
+  /** Readable text per replan trigger code (from world config). */
+  triggers: Record<string, string>;
   notes: Record<string, string>;
   primary: {
     seed_set: Leaf<string>;

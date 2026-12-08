@@ -43,7 +43,7 @@ export function App() {
       {state.kind === "error" && <p className="status-line error" role="alert">Could not load the data: {state.message}</p>}
       {state.kind === "ready" && route.page === "results" && <Results bundle={state.bundle} index={state.index} />}
       {state.kind === "ready" && route.page === "console" && (
-        <Console index={state.index} display={state.bundle.display} selected={route.arg} />
+        <Console index={state.index} display={state.bundle.display} triggers={state.bundle.triggers} selected={route.arg} />
       )}
     </div>
   );

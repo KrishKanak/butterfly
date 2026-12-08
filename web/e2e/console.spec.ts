@@ -1,6 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
+const bundlePath = new URL("../public/data/results.json", import.meta.url);
+const isFixture = existsSync(bundlePath) && (JSON.parse(readFileSync(bundlePath, "utf8")) as { fixture: boolean }).fixture;
+
 // SPEC §10 acceptance for the Agent console: for every exported B and D episode, each number
 // and label shown matches the FULL export (exact engine replay), via replay/expected.py.
 const path = new URL("./generated/expected-console.json", import.meta.url);
@@ -33,4 +36,31 @@ test("an unknown episode name is reported, not replaced", async ({ page }) => {
   await page.goto("./#console/no-such-episode");
   await expect(page.getByTestId("console-not-found")).toBeVisible();
   await expect(page.getByTestId("c-score")).toHaveCount(0);
+});
+
+// The CI export (mock-faults arm) forces one fallback and one retry in every B and D
+// episode; the console must show them as text, not only through colour.
+test("fallback and retry decisions are rendered", async ({ page }) => {
+  const withFallback = Object.entries(expected).filter(([, want]) => Object.keys(want).some((k) => k.endsWith("-fallback")));
+  test.skip(!isFixture && withFallback.length === 0, "no fallback decision in this export");
+  expect(withFallback.length, "the CI export must contain a fallback decision").toBeGreaterThan(0);
+  for (const [episode, want] of withFallback) {
+    await page.goto(`./#console/${encodeURIComponent(episode)}`);
+    for (const id of Object.keys(want).filter((k) => k.endsWith("-fallback"))) {
+      const day = id.slice(0, -"-fallback".length);
+      await expect(page.getByTestId(`${day}-source`)).toHaveText("fallback to A+");
+      await expect(page.getByTestId(id)).toBeVisible();
+      await expect(page.getByTestId(id)).toContainText("invalid output");
+      await expect(page.getByTestId(`${day}-m0-valid`)).toContainText("✗ rejected");
+    }
+    const retried = Object.entries(want).filter(([k, v]) => k.endsWith("-retries") && v !== "0");
+    expect(retried.length, `${episode}: a decision with a retry`).toBeGreaterThan(0);
+    for (const [id] of retried) {
+      const day = id.slice(0, -"-retries".length);
+      if (want[`${day}-source`] === "LLM") {
+        await expect(page.getByTestId(`${day}-m0-valid`)).toContainText("✗ rejected");
+        await expect(page.getByTestId(`${day}-m1-valid`)).toHaveText("valid");
+      }
+    }
+  }
 });

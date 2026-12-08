@@ -24,7 +24,13 @@ from pathlib import Path
 from typing import Any, cast
 
 from agents.costs import CostMeter
-from agents.llm_clients import CachedClient, HeuristicMock, LLMClient, ResponseCache
+from agents.llm_clients import (
+    CachedClient,
+    FaultInjectingMock,
+    HeuristicMock,
+    LLMClient,
+    ResponseCache,
+)
 from counterfactual.evaluate import Objective
 from experiments.grid import (
     LLM_VARIANTS,
@@ -46,6 +52,17 @@ from simulation.config import AgentConfig, load_agent, load_experiments, load_sc
 from telemetry import tracing
 
 MOCK_ARM = "mock"
+FAULTS_ARM = "mock-faults"  # the mock with injected invalid replies (CI: fallback display)
+MOCK_ARMS = frozenset({MOCK_ARM, FAULTS_ARM})
+
+
+def mock_client(arm: str) -> LLMClient:
+    """The deterministic mock for a mock arm; never calls a model."""
+    if arm == FAULTS_ARM:
+        return FaultInjectingMock()
+    if arm == MOCK_ARM:
+        return HeuristicMock()
+    raise ValueError(f"{arm!r} is not a mock arm")
 
 
 def mock_metadata(agent: AgentConfig) -> dict[str, Any]:
@@ -79,7 +96,7 @@ def estimate(
     total $ estimate, or None when some arm has no measurement."""
     groups: dict[tuple[str, str, int], int] = defaultdict(int)
     for k in keys:
-        if k.variant in LLM_VARIANTS and k.arm != MOCK_ARM:
+        if k.variant in LLM_VARIANTS and k.arm not in MOCK_ARMS:
             groups[(k.arm, k.variant, k.rollout_budget)] += 1
     total_cost, total_wall, total_calls, known = 0.0, 0.0, 0.0, True
     print(
@@ -154,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     agents: dict[str, AgentConfig] = {NO_ARM: base}
     metadata: dict[str, dict[str, Any]] = {NO_ARM: {}}
     for spec in args.arms:
-        if spec == MOCK_ARM:
+        if spec in MOCK_ARMS:
             agents[spec], metadata[spec] = base, mock_metadata(base)
         else:
             _, model, thinking = parse_arm(spec)
@@ -182,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
     store = RunStore(args.out / args.run_id)
     done = store.done()
     pending = [k for k in keys if k not in done]
-    hosted = [k for k in pending if k.variant in LLM_VARIANTS and k.arm != MOCK_ARM]
+    hosted = [k for k in pending if k.variant in LLM_VARIANTS and k.arm not in MOCK_ARMS]
     workers = args.workers or exp.harness.workers
     timeout = args.episode_timeout or exp.harness.episode_timeout_s
     ledger = store.ledger(args.run_id)
@@ -208,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
         shared["hosted"] = CachedClient(make_client(any_hosted, meter), cache)
 
     def client_for(arm: str) -> LLMClient:
-        return HeuristicMock() if arm == MOCK_ARM else shared["hosted"]
+        return mock_client(arm) if arm in MOCK_ARMS else shared["hosted"]
 
     if args.trace:
         store.dir.mkdir(parents=True, exist_ok=True)

@@ -22,7 +22,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
-from replay.bundle import Inputs, display_settings
+from replay.bundle import Inputs, display_settings, trigger_labels
 from replay.schema import ReplayEpisode
 from simulation.config import load_experiments
 
@@ -226,6 +226,7 @@ def expected_console(full: ReplayEpisode, display: dict[str, int], score_d: int)
         "c-cost": usd(sum(m.cost_usd for a in agent.decisions for m in a.model_calls), ud + 2),
     }
     by_day = {dec.day: dec for dec in full.decisions}
+    triggers = trigger_labels()
     for a in agent.decisions:
         k = f"c-d{a.day}"
         dec = by_day[a.day]
@@ -238,6 +239,7 @@ def expected_console(full: ReplayEpisode, display: dict[str, int], score_d: int)
         )
         out[f"{k}-retries"] = count(a.retries)
         out[f"{k}-gate"] = "accepted" if dec.gate_accepted else "rejected"
+        out[f"{k}-trigger"] = triggers.get(dec.reason, dec.reason)
         out[f"{k}-rationale"] = a.rationale or "\u2014"
         if a.fallback_reason:
             out[f"{k}-fallback"] = a.fallback_reason

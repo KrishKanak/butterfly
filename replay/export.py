@@ -33,7 +33,7 @@ from typing import Any
 
 import numpy as np
 
-from agents.llm_clients import CachedClient, HeuristicMock, LLMClient, ResponseCache
+from agents.llm_clients import CachedClient, LLMClient, ResponseCache
 from agents.planner import LLMPlannerPolicy
 from agents.schemas import DecisionRecord
 from counterfactual.branches import Plan, RolloutTrace, record_rollouts
@@ -41,7 +41,7 @@ from counterfactual.evaluate import Objective
 from experiments.grid import EPISODES_FILE, LLM_VARIANTS, NO_ARM, EpisodeKey, check_seeds
 from experiments.policies import make_policy, with_budget
 from experiments.records import code_version
-from experiments.run import MOCK_ARM
+from experiments.run import MOCK_ARMS, mock_client
 from exploratory.replay import ReplayMismatchError, _arm_agent  # pyright: ignore[reportPrivateUsage]
 from replay.schema import (
     HIDDEN_NOTICE,
@@ -461,8 +461,8 @@ def main(argv: list[str] | None = None) -> int:
     # The mock arm (CI, smoke runs) replays with the deterministic mock; any other arm only from
     # the response cache, never the API.
     client: LLMClient = (
-        HeuristicMock()
-        if args.arm == MOCK_ARM
+        mock_client(args.arm)
+        if args.arm in MOCK_ARMS
         else CachedClient(CacheOnlyClient(), ResponseCache(REPO / base.llm.cache_path))
     )
     version = code_version()

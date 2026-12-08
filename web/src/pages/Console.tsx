@@ -19,7 +19,7 @@ function llmEpisodes(index: EpisodeIndex): IndexEntry[] {
 }
 
 /** Agent console (SPEC §10): what the agent did at each decision, from the exported traces. */
-export function Console({ index, display, selected }: { index: EpisodeIndex | null; display: Display; selected: string | null }) {
+export function Console({ index, display, triggers, selected }: { index: EpisodeIndex | null; display: Display; triggers: Record<string, string>; selected: string | null }) {
   const episodes = index ? llmEpisodes(index) : [];
   // An unknown episode name is reported, never silently replaced by another episode.
   const notFound = selected !== null && !episodes.some((e) => stem(e.file) === selected);
@@ -80,13 +80,13 @@ export function Console({ index, display, selected }: { index: EpisodeIndex | nu
       ) : "error" in state ? (
         <p className="status-line error" role="alert">Could not load the episode: {state.error}</p>
       ) : (
-        <EpisodeView ep={state.ep} display={display} roles={current.roles} />
+        <EpisodeView ep={state.ep} display={display} triggers={triggers} roles={current.roles} />
       )}
     </main>
   );
 }
 
-function EpisodeView({ ep, display, roles }: { ep: WebEpisode; display: Display; roles: string[] }) {
+function EpisodeView({ ep, display, triggers, roles }: { ep: WebEpisode; display: Display; triggers: Record<string, string>; roles: string[] }) {
   const agent = ep.agent;
   if (!agent) return <p>This episode has no agent trace.</p>;
   const ud = display.usd_decimals;
@@ -124,7 +124,12 @@ function EpisodeView({ ep, display, roles }: { ep: WebEpisode; display: Display;
               <span className={a.source === "llm" ? "tag tag-prereg" : "tag tag-caveat"} data-testid={`${k}-source`}>
                 {a.source === "llm" ? "LLM" : "fallback to A+"}
               </span>
-              {dec && <span className="small">trigger: {dec.reason}</span>}
+              {dec && (
+                <span className="small">
+                  trigger:{" "}
+                  <abbr title={`trigger code: ${dec.reason}`} data-testid={`${k}-trigger`}>{triggers[dec.reason] ?? dec.reason}</abbr>
+                </span>
+              )}
             </h2>
             <div className="grid2">
               <div>

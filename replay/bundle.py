@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from simulation.config import load_experiments
+from simulation.config import load_experiments, load_world
 
 REPO = Path(__file__).resolve().parent.parent
 BUNDLE_VERSION = 1
@@ -269,6 +269,7 @@ def build(inputs: Inputs, display: dict[str, int]) -> dict[str, Any]:
         "bundle_version": BUNDLE_VERSION,
         "fixture": inputs.fixture,
         "display": display,
+        "triggers": trigger_labels(),
         "notes": {
             "sign": "diff = first - second on A-normalized scores; negative = first better",
             "primary": "pre-registered primary comparison (SPEC §9.1)",
@@ -326,6 +327,17 @@ def verify(bundle: dict[str, Any], read: Callable[[str], bytes]) -> int:
             raise ValueError(f"{srcs}: bundle has {leaf['v']!r}, source has {want!r}")
         n += 1
     return n
+
+
+def trigger_labels() -> dict[str, str]:
+    """Readable text for each replan trigger code (simulation/replan.py), from world config."""
+    w = load_world()
+    return {
+        "start": "Start of the episode",
+        "cadence": f"Scheduled review (every {w.replan_every_days} days)",
+        "low_storage": f"Storage fell below {round(100 * w.replan_storage_frac)}% of capacity",
+        "pipe_failure": "A pipe failure was observed the previous day",
+    }
 
 
 def display_settings() -> dict[str, int]:

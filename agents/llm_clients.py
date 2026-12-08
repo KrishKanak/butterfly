@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from agents.prompts import expand
+from agents.prompts import RETRY, expand
 
 Role = Literal["system", "user", "assistant"]
 CHARS_PER_TOKEN = 4  # rough estimate used only when a backend reports no token counts
@@ -415,3 +415,30 @@ def _spec_from_id(plan_id: str, sec: dict[str, Any], n_samples: int) -> dict[str
         "import_option": option,
         "n_samples": n_samples,
     }
+
+
+INJECTED_FAULT = "not json (injected fault)"
+
+
+@dataclass
+class FaultInjectingMock:
+    """``HeuristicMock`` with deterministic invalid replies, so the site's fallback and retry
+    displays are exercised in CI (never used for results).
+
+    At the first stage of a decision (``ProposePlans`` for D, ``BCommit`` for B): on a day in
+    ``fallback_days`` every reply is invalid, so the planner falls back to A+; on a day in
+    ``retry_days`` only the first reply is invalid, so one retry succeeds. Stateless (the day
+    and whether a request is a retry come from the prompt), so a replay reproduces it exactly.
+    """
+
+    fallback_days: frozenset[int] = frozenset({14})  # CI fixture choice, not a tunable
+    retry_days: frozenset[int] = frozenset({28})  # CI fixture choice, not a tunable
+    inner: HeuristicMock = field(default_factory=HeuristicMock)
+
+    def complete(self, request: LLMRequest) -> LLMResponse:
+        if request.schema_name in ("ProposePlans", "BCommit"):
+            day = prompt_sections(request.messages)["observe_world"]["day"]
+            is_retry = request.messages[-1].content.startswith(RETRY.split("{", 1)[0])
+            if day in self.fallback_days or (day in self.retry_days and not is_retry):
+                return _estimated(request, INJECTED_FAULT)
+        return self.inner.complete(request)

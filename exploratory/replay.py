@@ -37,7 +37,7 @@ from experiments.grid import (
     check_seeds,
 )
 from experiments.policies import make_policy, with_budget
-from experiments.run import MOCK_ARM
+from experiments.run import MOCK_ARMS
 from scripts.hosted_common import REPO, hosted_agent
 from scripts.replay_hosted import CacheOnlyClient
 from scripts.run_hosted import parse_arm
@@ -107,7 +107,7 @@ def replay_rows(
 
 
 def _arm_agent(base: AgentConfig, arm: str) -> AgentConfig:
-    if arm in (NO_ARM, MOCK_ARM):
+    if arm == NO_ARM or arm in MOCK_ARMS:
         return base
     _, model, thinking = parse_arm(arm)
     return hosted_agent(base, model, thinking)
