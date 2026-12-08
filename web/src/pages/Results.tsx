@@ -211,22 +211,23 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
               ))}
             </tr>
             <tr>
-              <th scope="row">M3 (all families): C beats D in more than half of the non-tied pairs (one-sided sign test)</th>
+              <th scope="row">
+                M3 (all families): does C beat D in more than half of the non-tied pairs? Win counts and one-sided sign-test
+                p-value <Tag kind="descriptive">mechanism check, descriptive</Tag>
+              </th>
               {Object.entries(bundle.confirm.M3).map(([lv, m]) => (
                 <td key={lv}>
                   <span data-testid={tid("m3", lv, "wins")}>{`C ${String(m.c_wins.v)} · D ${String(m.d_wins.v)} · ties ${String(m.ties.v)}`}</span>
-                  ; p <N id={tid("m3", lv, "p")} src={m.p_one_sided.src}>{fixed(m.p_one_sided.v, d.p_decimals)}</N>;{" "}
-                  <span data-testid={tid("m3", lv, "verdict")}>{m.p_one_sided.v < bundle.confirm.alpha.v ? "Supported" : "Not supported"}</span>
+                  ; p <N id={tid("m3", lv, "p")} src={m.p_one_sided.src}>{fixed(m.p_one_sided.v, d.p_decimals)}</N>
                 </td>
               ))}
             </tr>
           </tbody>
         </table>
         <p className="small">
-          M3 was not confirmed at mismatch none or severe. It was motivated by the primary run, where C won most
-          non-tied pairs; both the mismatch level and the seed set differ from that run. The pre-registration
-          defines the M1–M3 tests but no decision threshold: "Supported" for M3 is this page's rule, p &lt; α,
-          unadjusted.
+          M3 is a mechanism check: the pre-registration defines its test but no decision threshold, so only the counts
+          and p-values are shown. It was motivated by the primary run, where C won most non-tied pairs; both the
+          mismatch level and the seed set differ from that run.
         </p>
         <p className="small">
           D fallback decisions in the confirmation run:{" "}

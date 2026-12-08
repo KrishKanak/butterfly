@@ -147,7 +147,6 @@ def expected(
     for lv, m in mech["M3"].items():
         out[tid("m3", lv, "wins")] = f"C {m['c_wins']} · D {m['d_wins']} · ties {m['ties']}"
         out[tid("m3", lv, "p")] = fixed(m["p_one_sided"], pd_)
-        out[tid("m3", lv, "verdict")] = "Supported" if m["p_one_sided"] < alpha else "Not supported"
 
     # Mismatch levels (primary method; moderate is the primary analysis itself).
     levels = {"moderate": prim, **{lv: _load(path) for lv, path in inputs.levels.items()}}
