@@ -58,6 +58,7 @@ replay:                               # Phase 5 replay exporter (SPEC §10); dis
   world_pct_decimals: 1               # World page: decimals for percentages (hidden-truth errors)
   world_factor_decimals: 2            # World page: decimals for multiplicative factors (dimensionless)
   timeline_fan_plans: 6               # Timeline explorer: fan charts drawn per decision (chosen plan + best by mean score)
+  race_ms_per_day: 300                # City view and planner race: playback speed (milliseconds per simulated day)
 
 # SPEC.md §9.2 objective (lower is better), v0.3. Each term is divided by a fixed physical
 # scale derived from config (see counterfactual/evaluate.py:physical_scales):

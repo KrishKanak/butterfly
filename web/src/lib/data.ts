@@ -33,6 +33,7 @@ export interface Display {
   world_pct_decimals: number;
   factor_decimals: number;
   fan_plans: number;
+  race_ms_per_day: number;
 }
 
 export interface Rate {

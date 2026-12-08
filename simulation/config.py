@@ -546,6 +546,7 @@ class ReplayConfig(StrictModel):
     world_pct_decimals: int = Field(ge=0, le=12)
     world_factor_decimals: int = Field(ge=0, le=12)
     timeline_fan_plans: int = Field(ge=1)
+    race_ms_per_day: int = Field(ge=1)
 
     @model_validator(mode="after")
     def _ordered(self) -> Self:

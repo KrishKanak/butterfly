@@ -509,6 +509,54 @@ def expected_timeline(
     return {"tree": tree, "decisions": decisions}
 
 
+# --------------------------------------------------------------------------- city view / race
+
+
+RACE_VARIANTS = ("A+", "C", "D")
+
+
+def vkey(variant: str) -> str:
+    return variant.replace("+", "plus")
+
+
+def expected_city(full: ReplayEpisode, display: dict[str, int]) -> dict[str, dict[str, str]]:
+    """City-panel text for one episode, per day (key = day), from its FULL export. Running
+    totals sum the exported daily values left to right, like the page."""
+    md, ud, pd = (
+        display["ml_decimals"],
+        display["world_usd_decimals"],
+        display["world_pct_decimals"],
+    )
+    m, days = full.meta, full.actual.days
+    v = vkey(m.variant)
+    out: dict[str, dict[str, str]] = {}
+    unmet_cum = 0.0
+    failed_on: int | None = None
+    for d in days:
+        unmet_cum += d.unmet_essential_ml
+        if d.failure_event and failed_on is None:
+            failed_on = d.day
+        k = f"r-{v}"
+        t: dict[str, str] = {
+            f"{k}-score": fixed(m.raw_score, display["score_decimals"]),
+            f"{k}-storage": f"{grouped(d.storage_ml, md)} ML",
+            f"{k}-storage-pct": f"{fixed(100 * d.storage_ml / m.capacity_ml, pd)}%",
+            f"{k}-inflow": f"{grouped(d.inflow_ml, md)} ML",
+            f"{k}-restriction": f"level {d.restriction}",
+            f"{k}-import": f"{grouped(d.import_received_ml, md)} ML",
+            f"{k}-unmet-cum": f"{grouped(unmet_cum, md)} ML",
+            f"{k}-spend": f"${grouped(d.spend_usd, ud)}",
+            f"{k}-budget": f"${grouped(d.budget_usd, ud)}",
+            f"{k}-failure": "none yet" if failed_on is None else f"since day {failed_on}",
+        }
+        for i, dist in enumerate(m.district_ids):
+            dem = d.demand_essential_ml[i] + d.demand_discretionary_ml[i]
+            srv = d.served_essential_ml[i] + d.served_discretionary_ml[i]
+            t[f"{k}-dist-{dist}"] = "\u2014" if dem <= 0 else f"{fixed(100 * srv / dem, pd)}%"
+        out[str(d.day)] = t
+    return out
+
+
 def console_main(full_dir: Path, out: Path) -> int:
     rc = load_experiments().replay
     manifest = _load(full_dir / "index.json")
@@ -527,6 +575,12 @@ def console_main(full_dir: Path, out: Path) -> int:
         json.dumps(timeline, indent=1, ensure_ascii=False)
     )
     print(f"expected timeline text for {len(timeline)} episodes")
+    city: dict[str, dict[str, dict[str, str]]] = {}
+    for e in manifest["episodes"]:
+        full = ReplayEpisode.model_validate_json((full_dir / e["file"]).read_bytes())
+        city[Path(e["file"]).stem] = expected_city(full, display_settings())
+    out.with_name("expected-city.json").write_text(json.dumps(city, ensure_ascii=False))
+    print(f"expected city text for {len(city)} episodes")
     world_out = out.with_name("expected-world.json")
     world_out.write_text(json.dumps(world, indent=1, ensure_ascii=False))
     print(

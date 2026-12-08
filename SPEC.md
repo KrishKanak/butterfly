@@ -15,7 +15,7 @@ Site scope only. No change to the engine, objective, weights, prompts, analyses,
 
 | Change | Reason | Where |
 |---|---|---|
-| **Animated 2D city view and planner race added as v1 site items**: replays of exported episodes only (A+, C and D on the same world, shared day scrubber), no live simulation | Owner decision; cheap because both reuse the exports and the World page | §10, §13 |
+| **Animated 2D city view and planner race added as v1 site items**: replays of exported episodes only (A+, B, C and D on the same world, shared day scrubber; B added by the owner during Phase 5), no live simulation | Owner decision; cheap because both reuse the exports and the World page | §10, §13 |
 | **Live what-if mode recorded as a v2 extension** (simulator in the browser via Pyodide); v1 stays replay-only | Owner decision after a feasibility check (measurements in §13 v2) | §10, §13 |
 | **Phase 5 page order:** Results, Agent console, World, Timeline explorer, city view and race, polish | Owner decision: a usable site before the fan charts | §13 |
 
@@ -513,7 +513,7 @@ Static site that loads versioned replay JSON produced by the exporter.
 - **Agent console:** tool calls, rationale, scores and rejected plans, built from traces.
 - **Results:** variant comparison with confidence intervals, mismatch degradation, cost and latency, failure examples.
 - **City view (v0.5):** an animated 2D map of the city water system (reservoir, districts, pipes, imports, restrictions), driven by an episode's recorded daily history.
-- **Planner race (v0.5):** A+, C and D on the same world side by side, from their exports, with one shared day scrubber. Replay only: nothing is simulated in the browser.
+- **Planner race (v0.5):** A+, B, C and D on the same world (B added by the owner during Phase 5) side by side, from their exports, with one shared day scrubber. Replay only: nothing is simulated in the browser.
 
 Every number the site displays is checked in CI against the exported or analysed source (a numbers-match test per page).
 

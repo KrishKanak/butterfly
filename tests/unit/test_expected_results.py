@@ -12,6 +12,7 @@ from replay.expected import (
     MINUS,
     action_text,
     expected,
+    expected_city,
     expected_console,
     expected_timeline,
     expected_world,
@@ -221,3 +222,31 @@ def test_fan_plans_always_include_the_chosen_plan() -> None:
     assert action_text({"kind": "order_import", "volume_ml": 300.0, "days": 30}) == (
         "order_import volume_ml=300 days=30"
     )
+
+
+def test_city_text_covers_every_day_and_runs_totals_left_to_right(
+    recorded: dict[str, dict[str, Any]],
+    world_cfg: WorldConfig,
+    scenarios_cfg: ScenariosConfig,
+    agent_cfg: AgentConfig,
+    experiments_cfg: ExperimentsConfig,
+) -> None:
+    full = _export(recorded["D"], world_cfg, scenarios_cfg, agent_cfg, experiments_cfg)
+    out = expected_city(full, display_settings())
+    days = full.actual.days
+    assert list(out) == [str(d.day) for d in days]
+    last = out[str(days[-1].day)]
+    total = 0.0
+    for d in days:
+        total += d.unmet_essential_ml
+    assert last["r-D-unmet-cum"] == f"{grouped(total, 1)} ML"
+    for d in days:
+        t = out[str(d.day)]
+        assert t["r-D-restriction"] == f"level {d.restriction}"
+        assert t["r-D-budget"].startswith("$")
+        assert set(t) >= {f"r-D-dist-{x}" for x in full.meta.district_ids}
+    # A pipe failure is reported from the day it happened in the actual history, never before.
+    first = next((d.day for d in days if d.failure_event), None)
+    for d in days:
+        want = "none yet" if first is None or d.day < first else f"since day {first}"
+        assert out[str(d.day)]["r-D-failure"] == want

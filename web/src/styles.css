@@ -178,3 +178,30 @@ code { font-family: ui-monospace, monospace; font-size: 0.88em; }
 .fan svg .tick { font-size: 10px; fill: var(--ink-2); }
 .fan svg .grid { stroke: var(--grid); }
 .tree-svg .tree-label { font-size: 13px; fill: var(--ink-2); }
+.race-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.race-controls button { font: inherit; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--ink); cursor: pointer; min-width: 2.4em; }
+.race-controls input { flex: 1 1 200px; }
+.race-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+.race-grid.single { grid-template-columns: minmax(300px, 640px); }
+.race-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; min-width: 0; }
+.race-panel h2 { font-size: 1rem; margin: 0 0 6px; }
+.race-facts { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+.race-districts { font-size: 0.85rem; }
+.citymap { width: 100%; height: auto; display: block; }
+.citymap .tank { fill: none; stroke: var(--ink-2); stroke-width: 2; }
+.citymap .water { fill: var(--series); opacity: 0.55; transition: y 0.25s, height 0.25s; }
+.citymap .flow { stroke: var(--series); stroke-linecap: round; transition: stroke-width 0.25s; }
+.citymap .flow.import { stroke-dasharray: 6 4; }
+.citymap .pipe { stroke: var(--ink-2); stroke-width: 6; stroke-linecap: round; }
+.citymap .pipe.branch { stroke-width: 3; }
+.citymap .pipe-failed { stroke: var(--no-ink); stroke-dasharray: 8 5; }
+.citymap .district { fill: var(--page); stroke: var(--border); }
+.citymap .supplied { fill: var(--series); transition: width 0.25s; }
+.citymap .map-label { font-size: 15px; fill: var(--ink-2); }
+.citymap .map-alert { font-size: 14px; fill: var(--no-ink); font-weight: 600; }
+.citymap .dot-on { fill: var(--ink); }
+.citymap .dot-off { fill: none; stroke: var(--ink-2); }
+@media (prefers-reduced-motion: reduce) {
+  .citymap .water, .citymap .flow, .citymap .supplied { transition: none; }
+}
+.race-grid:not(.single) .race-panel h2 { line-height: 1.3; height: 2.6em; }
