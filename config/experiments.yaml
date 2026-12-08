@@ -46,6 +46,12 @@ replay:                               # Phase 5 replay exporter (SPEC §10); dis
   frac_decimals: 4                    # decimals kept for satisfaction and multipliers
   fan_quantiles: [0.1, 0.9]           # candidate score band reported per plan (p10, p90)
   web_example_samples: 2              # example paths kept per plan in the site's slim files
+  results_diff_decimals: 4            # Results page: decimals for normalized differences and CIs
+  results_norm_decimals: 3            # Results page: decimals for normalized means (A = 1.0)
+  results_p_decimals: 4               # Results page: decimals for p-values
+  results_usd_decimals: 2             # Results page: decimals for API spend ($)
+  results_pct_decimals: 1             # Results page: decimals for percentages (%)
+  results_seconds_decimals: 1         # Results page: decimals for seconds and per-episode call counts
 
 # SPEC.md §9.2 objective (lower is better), v0.3. Each term is divided by a fixed physical
 # scale derived from config (see counterfactual/evaluate.py:physical_scales):

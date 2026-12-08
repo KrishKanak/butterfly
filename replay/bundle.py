@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from simulation.config import load_experiments
+
 REPO = Path(__file__).resolve().parent.parent
 BUNDLE_VERSION = 1
 
@@ -129,7 +131,6 @@ def _primary(p: Source) -> dict[str, Any]:
             p.leaves(("input_code_versions", i), ("git_commit", "lines", "dirty_lines"))
             for i in range(len(d["input_code_versions"]))
         ],
-        "llm_rates": [p.leaves(("llm_rates", i), RATES) for i in range(len(d["llm_rates"]))],
     }
 
 
@@ -187,6 +188,10 @@ def _secondary(s: Source) -> dict[str, Any]:
                 "y": s.leaves((*base, "y"), ("variant", "arm")),
                 "x_fallback_decisions": s.leaf(*base, "x_fallback_decisions"),
                 "x_decisions": s.leaf(*base, "x_decisions"),
+                **{
+                    k: None if comp[k] is None else s.leaf(*base, k)
+                    for k in ("y_fallback_decisions", "y_decisions")
+                },
                 "overall": _comparison(s, (*base, "overall")),
                 "per_family": {
                     f: {
@@ -199,7 +204,13 @@ def _secondary(s: Source) -> dict[str, Any]:
                 },
             }
         )
-    return {"label": s.leaf("label"), "comparisons": out}
+    rates = s.doc["llm_rates"]
+    return {
+        "label": s.leaf("label"),
+        "comparisons": out,
+        # Every LLM variant run on the test seeds (the primary file predates runs B and Haiku).
+        "llm_rates": [s.leaves(("llm_rates", i), RATES) for i in range(len(rates))],
+    }
 
 
 def _ledger(src: Source) -> dict[str, Any]:
@@ -216,23 +227,56 @@ def _ledger(src: Source) -> dict[str, Any]:
     }
 
 
-def build(
-    primary: Path, confirm: Path, secondary: Path, ledgers: dict[str, Path]
-) -> dict[str, Any]:
-    srcs = {
-        "primary": load_source("primary", primary),
-        "confirm": load_source("confirm", confirm),
-        "secondary": load_source("secondary", secondary),
-        **{f"ledger:{run}": load_source(f"ledger:{run}", p) for run, p in ledgers.items()},
+def _level(src: Source) -> dict[str, Any]:
+    """D vs C at another mismatch level, by the primary method (descriptive)."""
+    d = src.doc
+    return {
+        "seed_set": src.leaf("seed_set"),
+        "mismatch": src.leaf("mismatch"),
+        "overall": _comparison(src, ("primary",)),
+        "per_family": {
+            f: {
+                "D_vs_C": _comparison(src, ("per_family", f, "D_vs_C")),
+                "normalized_mean": src.leaves(
+                    ("per_family", f, "normalized_mean"), row["normalized_mean"]
+                ),
+            }
+            for f, row in d["per_family"].items()
+        },
     }
+
+
+@dataclass(frozen=True)
+class Inputs:
+    primary: Path
+    confirm: Path
+    secondary: Path
+    levels: dict[str, Path]  # mismatch level -> experiments.analysis output on another level
+    ledgers: list[Path]
+    fixture: bool = False  # synthetic data for CI; the site labels it "not results"
+
+
+def build(inputs: Inputs, display: dict[str, int]) -> dict[str, Any]:
+    srcs = {
+        "primary": load_source("primary", inputs.primary),
+        "confirm": load_source("confirm", inputs.confirm),
+        "secondary": load_source("secondary", inputs.secondary),
+        **{f"level:{lv}": load_source(f"level:{lv}", p) for lv, p in inputs.levels.items()},
+    }
+    ledgers = [load_source(f"ledger:{i}", p) for i, p in enumerate(inputs.ledgers)]
+    srcs.update({s.name: s for s in ledgers})
     return {
         "bundle_version": BUNDLE_VERSION,
+        "fixture": inputs.fixture,
+        "display": display,
         "notes": {
             "sign": "diff = first - second on A-normalized scores; negative = first better",
             "primary": "pre-registered primary comparison (SPEC §9.1)",
             "confirm": "pre-registered confirmatory tests, Holm-corrected (SPEC §9.1b)",
             "secondary": "secondary, descriptive; no multiplicity correction",
-            "billed_usd": "ledger total minus unconfirmed reservations (never billed)",
+            "levels": "primary method at other mismatch levels: secondary, descriptive",
+            "billed_usd": "ledger total minus unconfirmed spend (calls whose bill was never "
+            "confirmed; almost certainly not billed)",
         },
         "sources": {
             n: {"path": _rel(s.path), "sha256": hashlib.sha256(s.path.read_bytes()).hexdigest()}
@@ -241,7 +285,8 @@ def build(
         "primary": _primary(srcs["primary"]),
         "confirm": _confirm(srcs["confirm"]),
         "secondary": _secondary(srcs["secondary"]),
-        "spend": [_ledger(srcs[f"ledger:{run}"]) for run in ledgers],
+        "levels": {lv: _level(srcs[f"level:{lv}"]) for lv in inputs.levels},
+        "spend": [_ledger(s) for s in ledgers],
     }
 
 
@@ -283,17 +328,51 @@ def verify(bundle: dict[str, Any], read: Callable[[str], bytes]) -> int:
     return n
 
 
+def display_settings() -> dict[str, int]:
+    rc = load_experiments().replay
+    return {
+        "diff_decimals": rc.results_diff_decimals,
+        "norm_decimals": rc.results_norm_decimals,
+        "p_decimals": rc.results_p_decimals,
+        "usd_decimals": rc.results_usd_decimals,
+        "pct_decimals": rc.results_pct_decimals,
+        "seconds_decimals": rc.results_seconds_decimals,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     analysis = REPO / "results" / "analysis"
+    runs = REPO / "results" / "experiments"
     ap.add_argument("--primary", type=Path, default=analysis / "primary-v04.json")
     ap.add_argument("--confirm", type=Path, default=analysis / "confirm-v04.json")
     ap.add_argument("--secondary", type=Path, default=analysis / "secondary-v04.json")
-    ap.add_argument("--runs", nargs="+", default=["grid-v04", "confirm-v04"], help="ledgers")
+    ap.add_argument(
+        "--levels",
+        nargs="*",
+        default=[f"none={analysis / 'levels-none-v04.json'}",
+                 f"severe={analysis / 'levels-severe-v04.json'}"],
+        help="LEVEL=path of experiments.analysis output at that mismatch level",
+    )  # fmt: skip
+    ap.add_argument(
+        "--ledgers",
+        type=Path,
+        nargs="+",
+        default=[runs / "grid-v04" / "ledger.json", runs / "confirm-v04" / "ledger.json"],
+    )
+    ap.add_argument("--fixture", action="store_true", help="synthetic CI data (labelled)")
     ap.add_argument("--out", type=Path, required=True, help="directory for results.json")
     args = ap.parse_args(argv)
-    ledgers = {r: REPO / "results" / "experiments" / r / "ledger.json" for r in args.runs}
-    bundle = build(args.primary, args.confirm, args.secondary, ledgers)
+    levels = dict(spec.split("=", 1) for spec in args.levels)
+    inputs = Inputs(
+        args.primary,
+        args.confirm,
+        args.secondary,
+        {lv: Path(p) for lv, p in levels.items()},
+        list(args.ledgers),
+        args.fixture,
+    )
+    bundle = build(inputs, display_settings())
     n = verify(bundle, lambda p: (REPO / p).read_bytes())
     args.out.mkdir(parents=True, exist_ok=True)
     body = json.dumps(bundle, separators=(",", ":"))

@@ -44,7 +44,20 @@ python -m replay.export --run-id grid-v04 --arm claude-sonnet-5-5 --select fixed
     --allow-test-seeds --out results/replay/grid-v04   # full files; per family: median / largest loss / largest win of D - C
 python -m replay.web --full results/replay/grid-v04 --out web/public/data   # slim files the site loads (bands + 2 example paths per plan)
 python -m experiments.secondary results/experiments/grid-v04/episodes.jsonl --name secondary-v04   # SECONDARY, descriptive
+python -m experiments.analysis results/experiments/confirm-v04/episodes.jsonl --name levels-none-v04 \
+    --mismatch none --seeds confirm   # primary method at another level (descriptive; also: severe)
 python -m replay.bundle --out web/public/data   # results.json: every number with its source field, checked
+python -m replay.expected --out web/e2e/generated/expected-results.json   # expected page text, from the analysis files
+```
+
+The site (`web/`: React, TypeScript, Vite; static, reads only `web/public/data/`):
+
+```bash
+cd web && npm ci
+npm run dev                                   # http://localhost:5173
+npm run lint && npm run typecheck && npm test # ESLint (strict type-checked), tsc, Vitest
+npm run e2e                                   # Playwright numbers-match check on the production build
+scripts/web_fixture_data.sh                   # (from the repo root) SYNTHETIC data as used in CI; labelled on the site
 ```
 
 Layout: `config/` (YAML, units in comments) · `simulation/` (engine, actions, scenarios,

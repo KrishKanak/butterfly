@@ -98,6 +98,12 @@ def _pick(
     return select(episodes, side.variant, side.resolve(exp), mismatch, b, seeds)
 
 
+def _sum(eps: dict[Pair, dict[str, Any]], field: str) -> int | None:
+    """Total of an LLM-only field (None when the variant has no LLM)."""
+    values = [e.get(field) for e in eps.values()]
+    return None if any(v is None for v in values) else sum(int(v) for v in values if v is not None)
+
+
 def secondary(
     episodes: list[dict[str, Any]],
     exp: ExperimentsConfig,
@@ -144,8 +150,11 @@ def secondary(
                 "question": spec.question,
                 "x": {"variant": spec.x.variant, "arm": spec.x.resolve(exp)},
                 "y": {"variant": spec.y.variant, "arm": spec.y.resolve(exp)},
-                "x_fallback_decisions": sum(e["fallbacks"] for e in x.values()),
-                "x_decisions": sum(e["decisions"] for e in x.values()),
+                "x_fallback_decisions": _sum(x, "fallbacks"),
+                "x_decisions": _sum(x, "decisions"),
+                # None for a variant without an LLM (it has no fallbacks to report).
+                "y_fallback_decisions": _sum(y, "fallbacks"),
+                "y_decisions": None if _sum(y, "fallbacks") is None else _sum(y, "decisions"),
                 "overall": compare(x, y, ref, cfg, cfg.bootstrap_seed).as_dict(),
                 "per_family": per_family,
             }

@@ -95,6 +95,9 @@ def test_every_comparison_uses_the_primary_method(experiments_cfg: ExperimentsCo
     assert small["overall"]["n"] == 4
     assert small["per_family"]["a"]["seeds"] == list(held_out_seeds(experiments_cfg)[:2])
     assert small["x_fallback_decisions"] == 4 and small["x_decisions"] == 40
+    assert small["y_fallback_decisions"] is None and small["y_decisions"] is None  # C: no LLM
+    both = by_id["secondary_D-secondary_B"]
+    assert both["y_fallback_decisions"] == 0 and both["y_decisions"] == 40
     assert small["per_family"]["b"]["normalized_mean"] == {
         "x": pytest.approx(2.4 / 4.0),
         "y": pytest.approx(2.0 / 4.0),

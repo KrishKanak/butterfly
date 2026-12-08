@@ -8,86 +8,34 @@ from typing import Any
 
 import pytest
 
-from experiments.analysis import analyse
-from experiments.secondary import secondary
-from replay.bundle import build, iter_leaves, load_source, pointer, resolve, verify
-from simulation.config import ExperimentsConfig
-from tests.unit.test_secondary import _grid  # pyright: ignore[reportPrivateUsage]
-
-
-def _confirm_doc() -> dict[str, Any]:
-    hyp = {
-        "hypothesis": "H1: none a D - C > 0",
-        "number": 1,
-        "level": "none",
-        "family": "a",
-        "x": "D",
-        "y": "C",
-        "direction": "gt",
-        "pairs": 3,
-        "mean_diff": 0.1,
-        "ci_low": 0.05,
-        "ci_high": 0.2,
-        "p_one_sided": 0.01,
-        "holm_adjusted_p": 0.06,
-        "supported": False,
-        "x_wins": 0,
-        "ties": 0,
-        "x_losses": 3,
-    }
-    return {
-        "seed_set": "confirmation",
-        "arm": "m",
-        "config": {"alpha": 0.05},
-        "hypotheses": [hyp],
-        "mechanisms": {
-            "M1": {
-                "none": {
-                    "pairs": 3,
-                    "mean_spend_diff_usd": 1e5,
-                    "ci_low_usd": 0.0,
-                    "ci_high_usd": 2e5,
-                    "d_spends_more": True,
-                }
-            },
-            "M2": {
-                "none": {
-                    "mean_restriction_before_surge": {"A+": 3.0, "C": 2.0, "D": 1.0},
-                    "order_aplus_gt_c_gt_d": True,
-                }
-            },
-            "M3": {"none": {"pairs": 3, "c_wins": 2, "d_wins": 1, "ties": 0, "p_one_sided": 0.5}},
-        },
-        "d_fallbacks": {"none": 0},
-        "input_code_versions": [{"git_commit": "abc", "lines": 9, "dirty_lines": 0}],
-    }
+from replay.bundle import (
+    Inputs,
+    build,
+    display_settings,
+    iter_leaves,
+    load_source,
+    pointer,
+    resolve,
+    verify,
+)
+from replay.fixture import write
 
 
 @pytest.fixture
-def sources(experiments_cfg: ExperimentsConfig, tmp_path: Path) -> dict[str, Path]:
-    eps = _grid(experiments_cfg)
-    ref = {"a": 1.0, "b": 4.0}
-    seeds = sorted({e["seed"] for e in eps})
-    big = experiments_cfg.grid.primary_model
-    primary = analyse(eps, experiments_cfg, ["a", "b"], big, "moderate", 100, seeds, ref=ref)
-    sec = secondary(eps, experiments_cfg, ["a", "b"], "moderate", 100, ref=ref)
-    docs: dict[str, Any] = {
-        "primary": primary,
-        "confirm": _confirm_doc(),
-        "secondary": sec,
-        "ledger": {"run_id": "r", "spent_usd": 10.5, "unconfirmed_usd": 2.25},
-    }
-    out: dict[str, Path] = {}
-    for name, doc in docs.items():
-        out[name] = tmp_path / f"{name}.json"
-        out[name].write_text(json.dumps(doc))
-    return out
+def sources(tmp_path: Path) -> dict[str, Path]:
+    return write(tmp_path)
 
 
 def _bundle(sources: dict[str, Path]) -> dict[str, Any]:
-    return build(
-        sources["primary"], sources["confirm"], sources["secondary"], {"r": sources["ledger"]}
+    inputs = Inputs(
+        sources["primary"],
+        sources["confirm"],
+        sources["secondary"],
+        {"none": sources["levels-none"], "severe": sources["levels-severe"]},
+        [sources["ledger-a"], sources["ledger-b"]],
+        fixture=True,
     )
+    return build(inputs, display_settings())
 
 
 def test_pointer_round_trips_escaped_keys() -> None:
@@ -108,13 +56,15 @@ def test_every_number_matches_its_source(sources: dict[str, Path]) -> None:
         "src": "primary#/primary/mean_diff",
     }
     assert (
-        bundle["primary"]["per_family"]["a"]["normalized_mean"]["A+"]["v"]
-        == (prim["per_family"]["a"]["normalized_mean"]["A+"])
+        bundle["primary"]["per_family"]["drought"]["normalized_mean"]["A+"]["v"]
+        == (prim["per_family"]["drought"]["normalized_mean"]["A+"])
     )
     billed = bundle["spend"][0]["billed_usd"]
-    assert billed["v"] == pytest.approx(8.25) and billed["derived"] == "difference"
+    assert billed["v"] == pytest.approx(10.25) and billed["derived"] == "difference"
+    assert bundle["fixture"] is True and set(bundle["levels"]) == {"none", "severe"}
+    assert bundle["levels"]["none"]["seed_set"]["v"] == "confirmation"
     assert bundle["secondary"]["label"]["v"].startswith("SECONDARY")
-    assert bundle["confirm"]["hypotheses"][0]["supported"]["v"] is False
+    assert bundle["confirm"]["hypotheses"][1]["supported"]["v"] is False
 
 
 def test_a_tampered_number_or_changed_source_is_caught(sources: dict[str, Path]) -> None:
@@ -123,7 +73,9 @@ def test_a_tampered_number_or_changed_source_is_caught(sources: dict[str, Path])
     with pytest.raises(ValueError, match="bundle has"):
         verify(bundle, lambda p: Path(p).read_bytes())
     bundle = _bundle(sources)
-    sources["ledger"].write_text(json.dumps({"run_id": "r", "spent_usd": 99, "unconfirmed_usd": 0}))
+    sources["ledger-a"].write_text(
+        json.dumps({"run_id": "r", "spent_usd": 9, "unconfirmed_usd": 0})
+    )
     with pytest.raises(ValueError, match="changed since"):
         verify(bundle, lambda p: Path(p).read_bytes())
 

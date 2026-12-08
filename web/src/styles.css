@@ -1,0 +1,96 @@
+/* Tokens: dataviz reference palette (slot 1 blue), light and dark selected separately. */
+:root {
+  --page: #f9f9f9;
+  --surface: #ffffff;
+  --ink: #191919;
+  --ink-2: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --series: #257de0;
+  --ok-ink: #006c10;
+  --no-ink: #8a3a00;
+  --tag-prereg: #e3effc;
+  --tag-secondary: #fdf0e6;
+  --tag-caveat: #fff4d6;
+  --tag-descriptive: #efefef;
+  --border: #e2e2e2;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: var(--page);
+  line-height: 1.45;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0b0b0b;
+    --surface: #191919;
+    --ink: #efefef;
+    --ink-2: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --series: #338ced;
+    --ok-ink: #53c556;
+    --no-ink: #f0a070;
+    --tag-prereg: #10294a;
+    --tag-secondary: #3a2414;
+    --tag-caveat: #3a3010;
+    --tag-descriptive: #2a2a2a;
+    --border: #2c2c2c;
+  }
+}
+body { margin: 0; }
+.app { max-width: 1120px; margin: 0 auto; padding: 0 24px 64px; }
+.topnav { display: flex; gap: 20px; align-items: baseline; padding: 16px 0; border-bottom: 1px solid var(--border); }
+.topnav .brand { font-weight: 700; letter-spacing: 0.06em; }
+.topnav a { color: var(--ink); text-decoration: none; }
+.topnav a[aria-current="page"] { border-bottom: 2px solid var(--series); }
+.fixture-banner { margin: 12px 0; padding: 10px 14px; background: var(--tag-caveat); border: 1px solid var(--axis); font-weight: 600; }
+.status-line { color: var(--ink-2); }
+.status-line.error { color: var(--no-ink); }
+h1 { font-size: 1.9rem; margin: 24px 0 4px; }
+h2 { font-size: 1.3rem; margin: 0 0 6px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+h3 { font-size: 1.05rem; margin: 20px 0 6px; }
+section { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px 22px; margin: 18px 0; }
+.lede { max-width: 72ch; color: var(--ink); }
+.meta, .small, caption { color: var(--ink-2); }
+.small { font-size: 0.86rem; }
+.variants summary { cursor: pointer; color: var(--ink-2); }
+.variants ul { margin: 6px 0 0; padding-left: 20px; }
+.tag { display: inline-block; font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; vertical-align: middle; color: var(--ink); }
+.tag-prereg { background: var(--tag-prereg); }
+.tag-secondary { background: var(--tag-secondary); }
+.tag-caveat { background: var(--tag-caveat); }
+.tag-descriptive { background: var(--tag-descriptive); }
+.headline { display: flex; gap: 28px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
+.hero { display: flex; flex-direction: column; }
+.hero-label { color: var(--ink-2); font-size: 0.85rem; }
+.hero [data-testid="primary-diff"] { font-size: 2.4rem; font-weight: 700; }
+.hero [data-testid="primary-ci"] { color: var(--ink-2); }
+.hero-side { flex: 1; min-width: 280px; }
+.verdict { font-weight: 600; margin: 0 0 4px; }
+.num { font-variant-numeric: tabular-nums; }
+table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.9rem; }
+caption { text-align: left; padding-bottom: 6px; font-size: 0.86rem; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+thead th { color: var(--ink-2); font-weight: 600; border-bottom: 1px solid var(--axis); }
+td .num { white-space: nowrap; }
+.status { font-weight: 600; white-space: nowrap; }
+.status.ok { color: var(--ok-ink); }
+.status.ok::before { content: "\2713  "; }
+.status.no { color: var(--no-ink); }
+.status.no::before { content: "\2715  "; }
+.kv { margin-right: 10px; white-space: nowrap; }
+.caveat { background: var(--tag-caveat); padding: 8px 12px; border-radius: 6px; }
+.caveat-inline { margin-top: 6px; font-size: 0.84rem; }
+.plot { margin: 8px 0; }
+.plot svg { width: 100%; max-width: 640px; height: auto; display: block; }
+.plot .grid { stroke: var(--grid); stroke-width: 1; }
+.plot .zero { stroke: var(--axis); stroke-width: 1.5; }
+.plot .tick, .plot .rowlabel { fill: var(--ink-2); font-size: 11px; }
+.plot .rowlabel { fill: var(--ink); font-size: 12px; }
+.plot .ci { stroke: var(--series); stroke-width: 2; stroke-linecap: round; }
+.plot .dot { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
+.plot .hit { fill: transparent; }
+.plot .row.active .hit { fill: var(--grid); opacity: 0.5; }
+.plot figcaption { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; font-size: 0.84rem; color: var(--ink-2); max-width: 640px; }
+.plot .tooltip { color: var(--ink); font-variant-numeric: tabular-nums; }
+.nowrap { white-space: nowrap; }

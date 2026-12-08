@@ -1,0 +1,150 @@
+/** Types of the files the site reads (replay/bundle.py, replay/web.py) and their loaders. */
+
+/** A number (or label) copied from a result file; src = "<source>#<JSON pointer>". */
+export interface Leaf<T = number> {
+  v: T;
+  src?: string;
+  derived?: string;
+  from?: string[];
+}
+
+export interface Comparison {
+  n: Leaf;
+  mean_diff: Leaf;
+  ci_low: Leaf;
+  ci_high: Leaf;
+  wins: Leaf;
+  ties: Leaf;
+  losses: Leaf;
+  mean_raw_diff: Leaf;
+}
+
+export interface Display {
+  diff_decimals: number;
+  norm_decimals: number;
+  p_decimals: number;
+  usd_decimals: number;
+  pct_decimals: number;
+  seconds_decimals: number;
+}
+
+export interface Rate {
+  arm: Leaf<string>;
+  variant: Leaf<string>;
+  family: Leaf<string>;
+  episodes: Leaf;
+  fallback_rate: Leaf;
+  calls_per_episode: Leaf;
+  wall_s_per_episode: Leaf;
+  cost_usd_per_episode: Leaf;
+}
+
+export interface Hypothesis {
+  hypothesis: Leaf<string>;
+  number: Leaf;
+  level: Leaf<string>;
+  family: Leaf<string>;
+  x: Leaf<string>;
+  y: Leaf<string>;
+  pairs: Leaf;
+  mean_diff: Leaf;
+  ci_low: Leaf;
+  ci_high: Leaf;
+  p_one_sided: Leaf;
+  holm_adjusted_p: Leaf;
+  supported: Leaf<boolean>;
+  x_wins: Leaf;
+  ties: Leaf;
+  x_losses: Leaf;
+}
+
+export interface FamilyRow {
+  pairs: Leaf;
+  D_vs_C: Comparison;
+  normalized_mean: Record<string, Leaf>;
+}
+
+export interface LevelBlock {
+  seed_set: Leaf<string>;
+  mismatch: Leaf<string>;
+  overall: Comparison;
+  per_family: Record<string, { D_vs_C: Comparison; normalized_mean: Record<string, Leaf> }>;
+}
+
+export interface SecondaryComparison {
+  id: Leaf<string>;
+  question: Leaf<string>;
+  x: { variant: Leaf<string>; arm: Leaf<string> };
+  y: { variant: Leaf<string>; arm: Leaf<string> };
+  x_fallback_decisions: Leaf;
+  x_decisions: Leaf;
+  y_fallback_decisions: Leaf | null;
+  y_decisions: Leaf | null;
+  overall: Comparison;
+}
+
+export interface Bundle {
+  bundle_version: 1;
+  fixture: boolean;
+  display: Display;
+  notes: Record<string, string>;
+  primary: {
+    seed_set: Leaf<string>;
+    arm: Leaf<string>;
+    mismatch: Leaf<string>;
+    rollout_budget: Leaf;
+    overall: Comparison;
+    sensitivity_without_timed_out: Comparison | null;
+    per_family: Record<string, FamilyRow>;
+  };
+  confirm: {
+    seed_set: Leaf<string>;
+    alpha: Leaf;
+    hypotheses: Hypothesis[];
+    M1: Record<string, { pairs: Leaf; mean_spend_diff_usd: Leaf; ci_low_usd: Leaf; ci_high_usd: Leaf; d_spends_more: Leaf<boolean> }>;
+    M2: Record<string, { mean_restriction_before_surge: Record<string, Leaf>; order_aplus_gt_c_gt_d: Leaf<boolean> }>;
+    d_fallback_decisions: Record<string, Leaf>;
+    M3: Record<string, { pairs: Leaf; c_wins: Leaf; d_wins: Leaf; ties: Leaf; p_one_sided: Leaf }>;
+  };
+  secondary: { label: Leaf<string>; comparisons: SecondaryComparison[]; llm_rates: Rate[] };
+  levels: Record<string, LevelBlock>;
+  spend: { run_id: Leaf<string>; ledger_total_usd: Leaf; unconfirmed_usd: Leaf; billed_usd: Leaf }[];
+}
+
+export interface IndexEntry {
+  file: string;
+  variant: string;
+  family: string;
+  seed: number;
+  roles: string[];
+  bytes: number;
+  gzip_bytes: number;
+}
+
+export interface EpisodeIndex {
+  run_id: string;
+  arm: string;
+  mismatch: string;
+  selection: string;
+  episodes: IndexEntry[];
+}
+
+async function getJson<T>(path: string): Promise<T> {
+  const res = await fetch(path);
+  if (!res.ok) throw new Error(`${path}: HTTP ${String(res.status)}`);
+  return (await res.json()) as T;
+}
+
+export const loadBundle = (): Promise<Bundle> => getJson<Bundle>("data/results.json");
+
+/**
+ * The exported episode list, or null when nothing has been exported (e.g. in CI): HTTP 404, or
+ * the static server's HTML fallback page instead of JSON. Any other failure is an error.
+ */
+export async function loadIndex(): Promise<EpisodeIndex | null> {
+  const res = await fetch("data/index.json");
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`data/index.json: HTTP ${String(res.status)}`);
+  if (!(res.headers.get("content-type") ?? "").includes("json")) return null;
+  return (await res.json()) as EpisodeIndex;
+}
