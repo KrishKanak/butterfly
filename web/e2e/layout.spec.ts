@@ -31,6 +31,6 @@ test("no page scrolls sideways at 390 px", async ({ page }) => {
 test("scrolling table boxes can be reached with the keyboard", async ({ page }) => {
   await page.goto("./#results");
   const boxes = page.locator(".scroll-x");
-  expect(await boxes.count()).toBeGreaterThan(0);
+  await expect(boxes.first()).toBeVisible(); // wait for the data to load before counting
   for (const t of await boxes.evaluateAll((els) => els.map((e) => e.getAttribute("tabindex")))) expect(t).toBe("0");
 });

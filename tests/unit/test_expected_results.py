@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, cast
 
@@ -11,6 +12,7 @@ from replay.bundle import Inputs, display_settings
 from replay.expected import (
     MINUS,
     action_text,
+    console_main,
     expected,
     expected_city,
     expected_console,
@@ -250,3 +252,25 @@ def test_city_text_covers_every_day_and_runs_totals_left_to_right(
     for d in days:
         want = "none yet" if first is None or d.day < first else f"since day {first}"
         assert out[str(d.day)]["r-D-failure"] == want
+
+
+def test_console_main_creates_its_output_folder_on_a_fresh_checkout(
+    tmp_path: Path,
+    recorded: dict[str, dict[str, Any]],
+    world_cfg: WorldConfig,
+    scenarios_cfg: ScenariosConfig,
+    agent_cfg: AgentConfig,
+    experiments_cfg: ExperimentsConfig,
+) -> None:
+    # Regression: CI starts without web/e2e/generated/ (git-ignored), and the writer must make it.
+    full_dir = tmp_path / "full"
+    (full_dir / "episodes").mkdir(parents=True)
+    full = _export(recorded["D"], world_cfg, scenarios_cfg, agent_cfg, experiments_cfg)
+    (full_dir / "episodes" / "ep-D.json").write_text(full.model_dump_json())
+    (full_dir / "index.json").write_text(
+        json.dumps({"episodes": [{"file": "episodes/ep-D.json", "variant": "D"}]})
+    )
+    out = tmp_path / "not" / "yet" / "expected-console.json"
+    console_main(full_dir, out)
+    for name in ("console", "world", "timeline", "city"):
+        assert (out.parent / f"expected-{name}.json").exists()

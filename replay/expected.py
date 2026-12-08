@@ -571,6 +571,7 @@ def console_main(full_dir: Path, out: Path) -> int:
             result[stem] = expected_console(full, display_settings(), rc.score_decimals)
         if e["variant"] in ("C", "D"):
             timeline[stem] = expected_timeline(full, display_settings(), rc)
+    out.parent.mkdir(parents=True, exist_ok=True)  # absent on a fresh checkout (git-ignored)
     out.with_name("expected-timeline.json").write_text(
         json.dumps(timeline, indent=1, ensure_ascii=False)
     )
