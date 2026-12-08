@@ -94,3 +94,20 @@ td .num { white-space: nowrap; }
 .plot figcaption { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; font-size: 0.84rem; color: var(--ink-2); max-width: 640px; }
 .plot .tooltip { color: var(--ink); font-variant-numeric: tabular-nums; }
 .nowrap { white-space: nowrap; }
+.picker { display: block; margin: 10px 0; color: var(--ink-2); }
+.picker select { font: inherit; padding: 4px 6px; max-width: 100%; }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px 20px; margin: 0; }
+.facts dt { color: var(--ink-2); font-size: 0.8rem; }
+.facts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.decision h2 .small { font-weight: 400; color: var(--ink-2); font-size: 0.85rem; }
+.grid2 { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; }
+@media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
+.tools { margin: 0; padding-left: 22px; font-size: 0.86rem; font-family: ui-monospace, monospace; }
+.tools li.bad, tr.bad td { color: var(--no-ink); }
+.evidence { margin: 4px 0 8px; padding-left: 20px; font-size: 0.88rem; color: var(--ink-2); }
+tr.chosen th, tr.chosen td { font-weight: 700; }
+tr.chosen th code::after { content: "  \2190 chosen"; font-family: system-ui, sans-serif; color: var(--ok-ink); }
+.transcript summary { cursor: pointer; color: var(--ink-2); margin-top: 8px; }
+.transcript pre { white-space: pre-wrap; font-size: 0.8rem; background: var(--page); padding: 8px; border-radius: 6px; max-height: 360px; overflow: auto; }
+.msg .role { font-size: 0.75rem; color: var(--ink-2); margin-top: 8px; }
+code { font-family: ui-monospace, monospace; font-size: 0.88em; }

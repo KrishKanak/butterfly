@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from replay.bundle import Inputs, display_settings
-from replay.expected import MINUS, expected, fixed, musd, pct, signed
+from replay.expected import MINUS, expected, expected_console, fixed, musd, pct, signed
 from replay.fixture import write
-from simulation.config import load_experiments
+from simulation.config import (
+    AgentConfig,
+    ExperimentsConfig,
+    ScenariosConfig,
+    WorldConfig,
+    load_experiments,
+)
+from tests.unit.test_replay_export import _export, recorded  # pyright: ignore[reportPrivateUsage]
+
+__all__ = ["recorded"]  # the module-scoped fixture, shared with the exporter tests
 
 
 def test_rounding_is_half_up_on_the_exact_binary_value() -> None:
@@ -71,3 +83,35 @@ def test_exported_worlds_are_listed_by_role(tmp_path: Path) -> None:
     assert out["world-drought-largest_loss"] == "seed 1015"
     assert out["world-drought-median"] == out["world-drought-largest_win"] == "seed 1005"
     assert "worlds-empty" not in out
+
+
+def test_console_text_comes_from_the_full_export(
+    recorded: dict[str, dict[str, Any]],
+    world_cfg: WorldConfig,
+    scenarios_cfg: ScenariosConfig,
+    agent_cfg: AgentConfig,
+    experiments_cfg: ExperimentsConfig,
+) -> None:
+    full = _export(recorded["D"], world_cfg, scenarios_cfg, agent_cfg, experiments_cfg)
+    rc = experiments_cfg.replay
+    out = expected_console(full, display_settings(), rc.score_decimals)
+    assert full.agent is not None
+    assert out["c-decisions"] == str(len(full.agent.decisions))
+    assert out["c-score"] == fixed(full.meta.raw_score, rc.score_decimals)
+    first = full.decisions[0]
+    k = f"c-d{first.day}"
+    assert out[f"{k}-gate"] in ("accepted", "rejected")
+    for c in first.candidates:
+        assert out[f"{k}-{c.plan_id}-mean"] == fixed(c.mean_score, rc.score_decimals)
+        assert out[f"{k}-{c.plan_id}-status"] == ("chosen" if c.chosen else "not chosen")
+    # Exactly one chosen candidate wherever the decision simulated plans.
+    for d in full.decisions:
+        if d.candidates:
+            chosen = [x for x in out if x.startswith(f"c-d{d.day}-") and out[x] == "chosen"]
+            assert len(chosen) == 1
+    with pytest.raises(ValueError, match="B or D"):
+        expected_console(
+            _export(recorded["C"], world_cfg, scenarios_cfg, agent_cfg, experiments_cfg),
+            display_settings(),
+            rc.score_decimals,
+        )

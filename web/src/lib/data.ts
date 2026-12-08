@@ -26,6 +26,7 @@ export interface Display {
   usd_decimals: number;
   pct_decimals: number;
   seconds_decimals: number;
+  score_decimals: number;
 }
 
 export interface Rate {
@@ -147,4 +148,41 @@ export async function loadIndex(): Promise<EpisodeIndex | null> {
   if (!res.ok) throw new Error(`data/index.json: HTTP ${String(res.status)}`);
   if (!(res.headers.get("content-type") ?? "").includes("json")) return null;
   return (await res.json()) as EpisodeIndex;
+}
+
+// ----------------------------------------------------------------------------- episode files
+
+export interface ToolCall { name: string; ok: boolean; error_code: string | null; rollouts_charged: number }
+export interface ModelCall {
+  stage: string; valid: boolean; error: string | null; input_tokens: number; output_tokens: number;
+  cache_read_tokens: number; cache_write_tokens: number; latency_s: number | null; cost_usd: number;
+  stop_reason: string | null;
+}
+export interface Message { role: "user" | "assistant"; content: string }
+export interface AgentDecision {
+  day: number; source: "llm" | "fallback"; plan_id: string | null; rationale: string | null;
+  evidence: string[]; retries: number; fallback_reason: string | null; rollouts_used: number;
+  rollout_budget: number; tool_calls: ToolCall[]; model_calls: ModelCall[]; transcript: Message[];
+}
+export interface WebCandidate {
+  plan_id: string; chosen: boolean; n_samples: number; mean_score: number; p10_score: number;
+  p90_score: number; first_day: number;
+}
+export interface WebDecision {
+  day: number; reason: string; actions: Record<string, unknown>[]; outcomes: string[];
+  gate_accepted: boolean; chosen_plan_id: string | null; rollouts_used: number; candidates: WebCandidate[];
+}
+export interface EpisodeMeta {
+  run_id: string; variant: string; arm: string; family: string; mismatch: string; seed: number;
+  rollout_budget: number; raw_score: number; run_git_commit: string | null; exporter_git_commit: string | null;
+}
+export interface WebEpisode {
+  replay_version: 1; web_version: 1; meta: EpisodeMeta; decisions: WebDecision[];
+  agent: { model: string; prompt_version: string; system_prompt: string | null; decisions: AgentDecision[] } | null;
+}
+
+export async function loadEpisode(file: string): Promise<WebEpisode> {
+  const res = await fetch(`data/${file}`);
+  if (!res.ok) throw new Error(`data/${file}: HTTP ${String(res.status)}`);
+  return (await res.json()) as WebEpisode;
 }

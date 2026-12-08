@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Any
 
 from replay.bundle import Inputs, display_settings
+from replay.schema import ReplayEpisode
+from simulation.config import load_experiments
 
 MINUS = chr(0x2212)  # the minus sign
 
@@ -197,9 +199,88 @@ def expected(
     return out
 
 
-def main(argv: list[str] | None = None) -> int:
-    from simulation.config import load_experiments
+# --------------------------------------------------------------------------- agent console
 
+
+def latency(x: float | None, d: int) -> str:
+    return "\u2014" if x is None else f"{fixed(x, d)} s"
+
+
+def tool_text(name: str, ok: bool, error_code: str | None, charged: int) -> str:
+    text = name if ok else f"{name} (error: {error_code})"
+    return f"{text} \u00b7 {count(charged)} rollouts" if charged else text
+
+
+def expected_console(full: ReplayEpisode, display: dict[str, int], score_d: int) -> dict[str, str]:
+    """Agent console text for one B or D episode, from its FULL export (engine-exact replay)."""
+    agent = full.agent
+    if agent is None:
+        raise ValueError("the agent console needs a B or D episode")
+    ud, sd = display["usd_decimals"], display["seconds_decimals"]
+    out: dict[str, str] = {
+        "c-model": agent.model,
+        "c-score": fixed(full.meta.raw_score, score_d),
+        "c-decisions": count(len(agent.decisions)),
+        "c-fallbacks": count(sum(a.source == "fallback" for a in agent.decisions)),
+        "c-rollouts": count(sum(a.rollouts_used for a in agent.decisions)),
+        "c-cost": usd(sum(m.cost_usd for a in agent.decisions for m in a.model_calls), ud + 2),
+    }
+    by_day = {dec.day: dec for dec in full.decisions}
+    for a in agent.decisions:
+        k = f"c-d{a.day}"
+        dec = by_day[a.day]
+        out[f"{k}-source"] = "LLM" if a.source == "llm" else "fallback to A+"
+        out[f"{k}-plan"] = a.plan_id or "\u2014"
+        out[f"{k}-rollouts"] = (
+            "not applicable (B does not simulate)"
+            if a.rollout_budget == 0
+            else f"{count(a.rollouts_used)} of {count(a.rollout_budget)}"
+        )
+        out[f"{k}-retries"] = count(a.retries)
+        out[f"{k}-gate"] = "accepted" if dec.gate_accepted else "rejected"
+        out[f"{k}-rationale"] = a.rationale or "\u2014"
+        if a.fallback_reason:
+            out[f"{k}-fallback"] = a.fallback_reason
+        for j, t in enumerate(a.tool_calls):
+            out[f"{k}-t{j}"] = tool_text(t.name, t.ok, t.error_code, t.rollouts_charged)
+        for j, m in enumerate(a.model_calls):
+            out[f"{k}-m{j}-stage"] = m.stage
+            rejected = f"\u2717 rejected: {m.error or 'invalid'}"
+            out[f"{k}-m{j}-valid"] = "valid" if m.valid else rejected
+            out[f"{k}-m{j}-tokens"] = (
+                f"{count(m.input_tokens)} in \u00b7 {count(m.output_tokens)} out \u00b7 "
+                f"{count(m.cache_read_tokens)} cached"
+            )
+            out[f"{k}-m{j}-cost"] = usd(m.cost_usd, ud + 2)
+            out[f"{k}-m{j}-latency"] = latency(m.latency_s, sd)
+        for c in dec.candidates:
+            ck = f"{k}-{c.plan_id}"
+            out[f"{ck}-n"] = count(c.n_samples)
+            out[f"{ck}-mean"] = fixed(c.mean_score, score_d)
+            out[f"{ck}-p10"] = fixed(c.p10_score, score_d)
+            out[f"{ck}-p90"] = fixed(c.p90_score, score_d)
+            out[f"{ck}-status"] = "chosen" if c.chosen else "not chosen"
+    return out
+
+
+def console_main(full_dir: Path, out: Path) -> int:
+    rc = load_experiments().replay
+    manifest = _load(full_dir / "index.json")
+    result: dict[str, dict[str, str]] = {}
+    for e in manifest["episodes"]:
+        if e["variant"] not in ("B", "D"):
+            continue
+        full = ReplayEpisode.model_validate_json((full_dir / e["file"]).read_bytes())
+        stem = Path(e["file"]).stem
+        result[stem] = expected_console(full, display_settings(), rc.score_decimals)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, indent=1, ensure_ascii=False))
+    n = sum(len(v) for v in result.values())
+    print(f"{n} expected console values for {len(result)} episodes written to {out}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     analysis = Path("results") / "analysis"
     runs = Path("results") / "experiments"
@@ -220,7 +301,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--index", type=Path, default=Path("web/public/data/index.json"))
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--console-full", type=Path, help="full export dir: also write console text")
+    ap.add_argument(
+        "--console-out", type=Path, default=Path("web/e2e/generated/expected-console.json")
+    )
     args = ap.parse_args(argv)
+    if args.console_full:
+        console_main(args.console_full, args.console_out)
     levels = dict(spec.split("=", 1) for spec in args.levels)
     inputs = Inputs(
         args.primary,

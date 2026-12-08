@@ -50,3 +50,25 @@ export function tid(...parts: (string | number)[]): string {
 export function familyName(f: string): string {
   return f.replaceAll("_", " ");
 }
+
+export const DASH = "\u2014";
+
+export function latency(x: number | null, d: number): string {
+  return x === null ? DASH : `${x.toFixed(d)} s`;
+}
+
+export function toolText(name: string, ok: boolean, errorCode: string | null, charged: number): string {
+  const text = ok ? name : `${name} (error: ${errorCode ?? ""})`;
+  return charged ? `${text} \u00b7 ${count(charged)} rollouts` : text;
+}
+
+export function tokens(inp: number, out: number, cached: number): string {
+  return `${count(inp)} in \u00b7 ${count(out)} out \u00b7 ${count(cached)} cached`;
+}
+
+/** An action as a short readable phrase, e.g. "set_restriction level=3". */
+export function actionText(a: Record<string, unknown>): string {
+  const { kind, ...rest } = a;
+  const args = Object.entries(rest).map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`);
+  return [String(kind), ...args].join(" ");
+}

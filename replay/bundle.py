@@ -337,6 +337,7 @@ def display_settings() -> dict[str, int]:
         "usd_decimals": rc.results_usd_decimals,
         "pct_decimals": rc.results_pct_decimals,
         "seconds_decimals": rc.results_seconds_decimals,
+        "score_decimals": rc.score_decimals,
     }
 
 
