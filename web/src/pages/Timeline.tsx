@@ -296,7 +296,7 @@ function DecisionPanel({
               onChange={(ev) => { go(name, first, Number(ev.target.value), metric); }}
             />
           </label>
-          <div className="scroll-x">
+          <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit">
             <table className="readout">
               <caption>Values on that day: p10 / median / p90 across the plan's samples (or each sample, for plans with ≤ 2)</caption>
               <thead><tr><th>plan</th><th>storage (ML)</th><th>essential unmet (ML)</th><th>spent since decision</th></tr></thead>
@@ -320,7 +320,7 @@ function DecisionPanel({
               </tbody>
             </table>
           </div>
-          <div className="scroll-x">
+          <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit">
             <table>
               <caption>All {dec.candidates.length} simulated plans at this decision, by mean score (lower is better; hypothetical)</caption>
               <thead><tr><th>plan</th><th>samples</th><th>mean score</th><th>p10</th><th>p90</th><th>status</th></tr></thead>

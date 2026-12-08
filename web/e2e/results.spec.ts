@@ -25,7 +25,7 @@ test("every number on the Results page matches the result files", async ({ page 
 
 test("secondary numbers are labelled and Haiku numbers carry the fallback caveat", async ({ page }) => {
   await page.goto("./");
-  const rows = page.locator("#sec-h ~ table tbody tr");
+  const rows = page.locator("#sec-h ~ .scroll-x table tbody tr");
   const n = await rows.count();
   expect(n).toBeGreaterThan(0);
   for (let i = 0; i < n; i++) {

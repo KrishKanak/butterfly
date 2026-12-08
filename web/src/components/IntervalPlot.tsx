@@ -67,7 +67,7 @@ export function IntervalPlot({ rows, title, axisLabel }: { rows: IntervalRow[]; 
       </svg>
       <figcaption>
         <span className="axislabel">{axisLabel}</span>
-        <span className="tooltip" aria-live="polite">{hover ? `${hover.label}: ${hover.text}` : "Hover a row for its estimate and interval."}</span>
+        <span className="tooltip" aria-live="polite">{hover ? `${hover.label}: ${hover.text}` : "Hover a row for its estimate and interval; the table below lists every value."}</span>
       </figcaption>
     </figure>
   );

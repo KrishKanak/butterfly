@@ -161,7 +161,7 @@ function EpisodeView({ ep, display, triggers, roles }: { ep: WebEpisode; display
               </div>
             </div>
             {dec && dec.candidates.length > 0 && (
-              <table>
+              <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit"><table>
                 <caption>Candidate plans simulated (hypothetical futures on the planner's model; lower score is better)</caption>
                 <thead><tr><th>plan</th><th>samples</th><th>mean score</th><th>p10</th><th>p90</th><th>status</th></tr></thead>
                 <tbody>
@@ -179,9 +179,9 @@ function EpisodeView({ ep, display, triggers, roles }: { ep: WebEpisode; display
                     );
                   })}
                 </tbody>
-              </table>
+              </table></div>
             )}
-            <table>
+            <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit"><table>
               <caption>Model calls</caption>
               <thead><tr><th>stage</th><th>output</th><th>tokens</th><th>latency</th><th>cost</th></tr></thead>
               <tbody>
@@ -198,13 +198,13 @@ function EpisodeView({ ep, display, triggers, roles }: { ep: WebEpisode; display
                   );
                 })}
               </tbody>
-            </table>
+            </table></div>
             <details className="transcript">
               <summary>Transcript ({a.transcript.length} messages; the system prompt is shown once below)</summary>
               {a.transcript.map((m, i) => (
                 <div key={i} className={`msg msg-${m.role}`}>
                   <div className="role">{m.role === "user" ? "to the model" : "model"}</div>
-                  <pre>{m.content}</pre>
+                  <pre tabIndex={0}>{m.content}</pre>
                 </div>
               ))}
             </details>
@@ -214,7 +214,7 @@ function EpisodeView({ ep, display, triggers, roles }: { ep: WebEpisode; display
       {agent.system_prompt && (
         <details className="transcript">
           <summary>System prompt ({agent.prompt_version})</summary>
-          <pre>{agent.system_prompt}</pre>
+          <pre tabIndex={0}>{agent.system_prompt}</pre>
         </details>
       )}
     </>

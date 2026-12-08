@@ -112,16 +112,16 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
               </p>
             )}
             {p.sensitivity_without_timed_out && p.sensitivity_without_timed_out.n.v !== p.overall.n.v && (
-              <table>
+              <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit"><table>
                 <caption>Sensitivity: without pairs whose D episode timed out (pre-registered)</caption>
                 <thead><tr><th>pairs</th><th>D − C</th><th>95% CI</th><th>D better / tie / C better</th></tr></thead>
                 <tbody><tr><CompCells prefix="primary-sens" c={p.sensitivity_without_timed_out} d={d} /></tr></tbody>
-              </table>
+              </table></div>
             )}
           </div>
         </div>
         <IntervalPlot rows={[overallRow, ...familyRows]} title="D − C by family, with 95% intervals" axisLabel="D − C (A-normalized); left of 0 = D better" />
-        <table>
+        <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit"><table>
           <caption>Per family: reported alongside the pre-registered primary result; not separately tested</caption>
           <thead>
             <tr><th>family</th><th>pairs</th><th>D − C</th><th>95% CI</th><th>D better / tie / C better</th><th>D</th><th>C</th><th>A+</th></tr>
@@ -143,7 +143,7 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
               );
             })}
           </tbody>
-        </table>
+        </table></div>
         <p className="small">D, C and A+ columns: mean normalized score (A = 1.0; lower is better).</p>
       </section>
 
@@ -155,7 +155,7 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
           {SEED_SET_TEXT[bundle.confirm.seed_set.v] ?? bundle.confirm.seed_set.v} at mismatch none and severe.
           One-sided bootstrap p-values, Holm–Bonferroni correction at α = <N id="confirm-alpha" src={bundle.confirm.alpha.src}>{String(bundle.confirm.alpha.v)}</N>.
         </p>
-        <table>
+        <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit"><table>
           <thead>
             <tr><th>hypothesis</th><th>pairs</th><th>mean diff</th><th>95% CI</th><th>p (one-sided)</th><th>Holm p</th><th>first better / tie / second better</th><th>result</th></tr>
           </thead>
@@ -180,13 +180,13 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
               );
             })}
           </tbody>
-        </table>
+        </table></div>
         <p className="small">
           "Not supported" means the data did not meet the pre-registered bar after correction; it is not evidence of
           no difference.
         </p>
         <h3>Mechanism checks</h3>
-        <table>
+        <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit"><table>
           <thead><tr><th>check</th>{Object.keys(bundle.confirm.M1).map((lv) => <th key={lv}>mismatch {lv}</th>)}</tr></thead>
           <tbody>
             <tr>
@@ -223,7 +223,7 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
               ))}
             </tr>
           </tbody>
-        </table>
+        </table></div>
         <p className="small">
           M3 is a mechanism check: the pre-registration defines its test but no decision threshold, so only the counts
           and p-values are shown. It was motivated by the primary run, where C won most non-tied pairs; both the
@@ -245,7 +245,7 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
           <Tag kind="caveat">seed-set caveat</Tag> Moderate mismatch uses the test seeds (the primary run); none and
           severe use fresh confirmation seeds. Differences between levels mix the mismatch level with the seed set.
         </p>
-        <table>
+        <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit"><table>
           <thead>
             <tr><th>mismatch</th><th>seeds</th><th>pairs</th><th>D − C</th><th>95% CI</th><th>D better / tie / C better</th><th>status</th></tr>
           </thead>
@@ -263,8 +263,8 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
               );
             })}
           </tbody>
-        </table>
-        <table>
+        </table></div>
+        <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit"><table>
           <caption>
             Mean normalized score by family and level (lower is better). Each level is normalized by A's own
             development-seed mean at that level, so this shows performance relative to A at each level, not absolute
@@ -294,7 +294,7 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
         <p className="small">None and severe rows apply the primary analysis method to the confirmation run: {SECONDARY}.</p>
       </section>
 
@@ -305,7 +305,7 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
           Moderate mismatch, test seeds, same method as the primary analysis; descriptive, no multiplicity
           correction. The smaller model ran on a subset of the test seeds.
         </p>
-        <table>
+        <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit"><table>
           <thead>
             <tr><th>comparison</th><th>pairs</th><th>mean diff</th><th>95% CI</th><th>first better / tie / second better</th><th>notes</th></tr>
           </thead>
@@ -343,7 +343,7 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
               );
             })}
           </tbody>
-        </table>
+        </table></div>
       </section>
 
       {/* ------------------------------------------------------------------ cost */}
@@ -358,7 +358,7 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
           to the A+ rule on many more decisions than the primary model's (see the fallback column), so part of each
           of its scores reflects the A+ rule, not the model.
         </p>
-        <table>
+        <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit"><table>
           <thead>
             <tr><th>model</th><th>variant</th><th>family</th><th>episodes</th><th>API cost</th><th>LLM calls</th><th>wall time (s)</th><th>fallback decisions</th><th>notes</th></tr>
           </thead>
@@ -380,8 +380,8 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
               );
             })}
           </tbody>
-        </table>
-        <table>
+        </table></div>
+        <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit"><table>
           <caption>API spend by run</caption>
           <thead><tr><th>run</th><th>billed (confirmed)</th><th>unconfirmed (almost certainly not billed)</th></tr></thead>
           <tbody>
@@ -393,7 +393,7 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
         <p className="small">
           Billed = the run ledger's total minus its unconfirmed spend: worst-case reservations for calls whose bill
           was never confirmed (during a network outage in grid-v04).
@@ -411,7 +411,7 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
               failure example) and D's largest win over C. Each world has A, A+, B, C and D replays; the replay
               pages come next.
             </p>
-            <table>
+            <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit"><table>
               <thead><tr><th>family</th><th>median</th><th>largest loss (failure example)</th><th>largest win</th></tr></thead>
               <tbody>
                 {[...new Set(index.episodes.map((e) => e.family))].map((f) => (
@@ -424,7 +424,7 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           </>
         ) : (
           <p data-testid="worlds-empty">No episodes exported.</p>

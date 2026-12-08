@@ -79,6 +79,8 @@ td .num { white-space: nowrap; }
 .status.no { color: var(--no-ink); }
 .status.no::before { content: "\2715  "; }
 .kv { margin-right: 10px; white-space: nowrap; }
+.kv code { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 760px) { .kv { white-space: normal; } }
 .caveat { background: var(--tag-caveat); padding: 8px 12px; border-radius: 6px; }
 .caveat-inline { margin-top: 6px; font-size: 0.84rem; }
 .plot { margin: 8px 0; }
@@ -101,8 +103,9 @@ td .num { white-space: nowrap; }
 .facts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 .decision h2 .small { font-weight: 400; color: var(--ink-2); font-size: 0.85rem; }
 .grid2 { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; }
+.grid2 > * { min-width: 0; }
 @media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
-.tools { margin: 0; padding-left: 22px; font-size: 0.86rem; font-family: ui-monospace, monospace; }
+.tools { margin: 0; padding-left: 22px; font-size: 0.86rem; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .tools li.bad, tr.bad td { color: var(--no-ink); }
 .evidence { margin: 4px 0 8px; padding-left: 20px; font-size: 0.88rem; color: var(--ink-2); }
 tr.chosen th, tr.chosen td { font-weight: 700; }
@@ -205,3 +208,14 @@ code { font-family: ui-monospace, monospace; font-size: 0.88em; }
   .citymap .water, .citymap .flow, .citymap .supplied { transition: none; }
 }
 .race-grid:not(.single) .race-panel h2 { line-height: 1.3; height: 2.6em; }
+.scroll-x:focus-visible, .transcript pre:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; }
+/* Inside a scrolling table box: headers stay on one line (the box scrolls instead), and the
+   caption stays in view at the box's width instead of scrolling away with the table. */
+.scroll-x th { white-space: nowrap; }
+.scroll-x tbody th { white-space: normal; }
+.scroll-x > table > caption { position: sticky; left: 0; max-width: min(100%, calc(100vw - 100px)); text-align: left; }
+/* The interval plot scales down with the screen; keep its labels legible on phones. */
+@media (max-width: 760px) {
+  .plot .tick { font-size: 18px; }
+  .plot .rowlabel { font-size: 20px; }
+}
