@@ -533,6 +533,7 @@ class ReplayConfig(StrictModel):
     score_decimals: int = Field(ge=0, le=12)
     frac_decimals: int = Field(ge=0, le=12)
     fan_quantiles: tuple[float, float]
+    web_example_samples: int = Field(ge=0)
 
     @model_validator(mode="after")
     def _ordered(self) -> Self:

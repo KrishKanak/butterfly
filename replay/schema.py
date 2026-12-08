@@ -209,3 +209,72 @@ class ReplayEpisode(_M):
     decisions: list[Decision]
     agent: Agent | None
     hidden_truth: HiddenTruth
+
+
+# --------------------------------------------------------------------------- web (slim) form
+#
+# What the site loads: the same episode with each candidate's samples summarized as per-day
+# quantile bands plus a few example paths. Built only from a full export (replay.web), which
+# stays on disk for the exactness checks.
+
+WEB_VERSION = 1
+
+
+class Band(_M):
+    """Per-day quantiles across a candidate's samples (levels in WebEpisode.band_quantiles)."""
+
+    lo: list[float]
+    mid: list[float]
+    hi: list[float]
+
+
+class Bands(_M):
+    storage_ml: Band
+    unmet_essential_ml: Band
+    spend_usd: Band  # cumulative from the decision day
+
+
+class WebSample(_M):
+    """An example hypothetical path; days run from WebCandidate.first_day, one per entry."""
+
+    sample_index: int
+    score: float
+    storage_ml: list[float]
+    unmet_essential_ml: list[float]
+    spend_usd: list[float]
+    handover_day: int | None
+
+
+class WebCandidate(_M):
+    plan_id: str
+    chosen: bool
+    n_samples: int
+    mean_score: float
+    p10_score: float
+    p90_score: float
+    first_day: int  # day of the first entry in every band and example (the decision day)
+    # None when the plan has no more samples than examples: the examples are then all of them.
+    bands: Bands | None
+    examples: list[WebSample]  # the lowest sample indexes: the same futures for every plan
+
+
+class WebDecision(_M):
+    day: int
+    reason: str
+    actions: list[dict[str, object]]
+    outcomes: list[str]
+    gate_accepted: bool
+    chosen_plan_id: str | None
+    rollouts_used: int
+    candidates: list[WebCandidate]  # hypothetical
+
+
+class WebEpisode(_M):
+    replay_version: Literal[1] = Field(default=REPLAY_VERSION)
+    web_version: Literal[1] = Field(default=WEB_VERSION)
+    band_quantiles: tuple[float, float, float]  # lo, mid, hi
+    meta: Meta
+    actual: Actual
+    decisions: list[WebDecision]
+    agent: Agent | None
+    hidden_truth: HiddenTruth

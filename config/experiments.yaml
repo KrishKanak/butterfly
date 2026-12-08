@@ -45,6 +45,7 @@ replay:                               # Phase 5 replay exporter (SPEC §10); dis
   score_decimals: 5                   # decimals kept for per-sample and candidate scores
   frac_decimals: 4                    # decimals kept for satisfaction and multipliers
   fan_quantiles: [0.1, 0.9]           # candidate score band reported per plan (p10, p90)
+  web_example_samples: 2              # example paths kept per plan in the site's slim files
 
 # SPEC.md §9.2 objective (lower is better), v0.3. Each term is divided by a fixed physical
 # scale derived from config (see counterfactual/evaluate.py:physical_scales):
