@@ -196,3 +196,7 @@ scripts/web_fixture_data.sh                    # CI data: SYNTHETIC analysis fil
 </details>
 
 `CLAUDE.md` holds the working rules used while building this project.
+
+## Licence
+
+MIT: see [LICENSE](LICENSE).
