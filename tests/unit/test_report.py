@@ -291,3 +291,39 @@ def test_committed_report_is_what_the_template_renders() -> None:
 
 def test_template_has_no_number_without_a_source() -> None:
     assert bare_numbers(Path(report.TEMPLATE).read_text()) == []
+
+
+# --- the README's generated finding block ---
+
+
+def test_readme_block_is_replaced_between_its_markers() -> None:
+    readme = f"# T\n\nintro\n{report.BLOCK_BEGIN}\nold 12 text\n{report.BLOCK_END}\n\nrest\n"
+    out = report.splice_readme(readme, "\nnew {{x}}\n")
+    assert out == f"# T\n\nintro\n{report.BLOCK_BEGIN}\nnew {{{{x}}}}\n{report.BLOCK_END}\n\nrest\n"
+    assert report.splice_readme(out, "\nnew {{x}}\n") == out  # idempotent
+
+
+@pytest.mark.parametrize(
+    "readme",
+    [
+        "no markers at all",
+        f"{report.BLOCK_BEGIN}\n{report.BLOCK_END}\n{report.BLOCK_BEGIN}\n{report.BLOCK_END}",
+        f"{report.BLOCK_BEGIN} only the start",
+    ],
+)
+def test_readme_needs_exactly_one_pair_of_markers(readme: str) -> None:
+    with pytest.raises(ReportError, match="exactly one"):
+        report.splice_readme(readme, "x")
+
+
+def test_readme_prose_outside_the_block_may_not_hold_numbers() -> None:
+    readme = f"{report.BLOCK_BEGIN}\n{report.BLOCK_END}\nD beat C on 113 worlds\n"
+    with pytest.raises(ReportError, match="README outside the generated block"):
+        report.splice_readme(readme, "x")
+
+
+def test_committed_readme_and_its_template_have_no_number_without_a_source() -> None:
+    readme = report.README.read_text()
+    head, rest = readme.split(report.BLOCK_BEGIN)
+    assert bare_numbers(head + rest.split(report.BLOCK_END)[1]) == []
+    assert bare_numbers(report.README_TEMPLATE.read_text()) == []
