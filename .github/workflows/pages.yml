@@ -1,0 +1,71 @@
+# Deploy the replay site to GitHub Pages (SPEC §10, §13 release plan). Run by hand only.
+#
+# The result files and the LLM response cache are not in the repository; they are assets of the
+# GitHub release named by `tag`. This workflow downloads them, checks their SHA-256 sums,
+# regenerates the site data from them ($0: the exporter replays only from the cache and stops on
+# any cache miss or mismatch; no API key exists here), builds the site and deploys it.
+name: pages
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag whose code and assets to deploy"
+        required: true
+        default: "v1.0"
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: pip install -e ".[dev]"
+      - name: Download and verify the release's result files and response cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" --dir release-assets
+          (cd release-assets && sha256sum --check SHA256SUMS)
+          tar -xzf "release-assets/butterfly-results-$TAG.tar.gz"
+          mkdir -p .cache
+          gunzip -c "release-assets/butterfly-llm-cache-$TAG.jsonl.gz" > .cache/llm_responses.jsonl
+      - name: Regenerate the site data from the cache (no API calls)
+        run: |
+          python -m replay.export --run-id grid-v04 --arm claude-sonnet-5-5 --select fixed-rule \
+              --allow-test-seeds --out results/replay/grid-v04
+          python -m replay.web --full results/replay/grid-v04 --out web/public/data
+          python -m replay.bundle --out web/public/data
+          python -m replay.report --check
+      - run: npm ci && npm run build
+        working-directory: web
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web/dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

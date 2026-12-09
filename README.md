@@ -92,7 +92,18 @@ pytest                       # unit, Hypothesis invariants, integration, cached-
 cd web && npm ci && npm run lint && npm run typecheck && npm test
 ```
 
-The result files (`results/`), the LLM response cache and `.env` are not in the repository. The site's data and the report are generated from them:
+The result files (`results/`), the LLM response cache and `.env` are not in the repository.
+
+The result files and the response cache are attached to the `v1.0` GitHub release instead. With them, every replay, the site's data and the report regenerate at no API cost and with no key: the exporter replays only from the cache and stops on any miss or mismatch.
+
+```bash
+gh release download v1.0 --repo KrishKanak/butterfly --dir release-assets
+(cd release-assets && shasum -a 256 --check SHA256SUMS)
+tar -xzf release-assets/butterfly-results-v1.0.tar.gz          # results/: episodes, ledgers, analyses
+mkdir -p .cache && gunzip -c release-assets/butterfly-llm-cache-v1.0.jsonl.gz > .cache/llm_responses.jsonl
+```
+
+The site's data and the report are generated from them:
 
 ```bash
 python -m replay.bundle --out web/public/data     # results.json: every number with its source field, checked
