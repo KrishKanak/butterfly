@@ -360,26 +360,34 @@ def display_settings() -> dict[str, int]:
     }
 
 
+ANALYSIS_DIR = REPO / "results" / "analysis"
+RUNS_DIR = REPO / "results" / "experiments"
+
+
+def default_inputs() -> Inputs:
+    """The v0.4 result files the site and the report are built from."""
+    return Inputs(
+        ANALYSIS_DIR / "primary-v04.json",
+        ANALYSIS_DIR / "confirm-v04.json",
+        ANALYSIS_DIR / "secondary-v04.json",
+        {lv: ANALYSIS_DIR / f"levels-{lv}-v04.json" for lv in ("none", "severe")},
+        [RUNS_DIR / "grid-v04" / "ledger.json", RUNS_DIR / "confirm-v04" / "ledger.json"],
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    analysis = REPO / "results" / "analysis"
-    runs = REPO / "results" / "experiments"
-    ap.add_argument("--primary", type=Path, default=analysis / "primary-v04.json")
-    ap.add_argument("--confirm", type=Path, default=analysis / "confirm-v04.json")
-    ap.add_argument("--secondary", type=Path, default=analysis / "secondary-v04.json")
+    d = default_inputs()
+    ap.add_argument("--primary", type=Path, default=d.primary)
+    ap.add_argument("--confirm", type=Path, default=d.confirm)
+    ap.add_argument("--secondary", type=Path, default=d.secondary)
     ap.add_argument(
         "--levels",
         nargs="*",
-        default=[f"none={analysis / 'levels-none-v04.json'}",
-                 f"severe={analysis / 'levels-severe-v04.json'}"],
+        default=[f"{lv}={path}" for lv, path in d.levels.items()],
         help="LEVEL=path of experiments.analysis output at that mismatch level",
-    )  # fmt: skip
-    ap.add_argument(
-        "--ledgers",
-        type=Path,
-        nargs="+",
-        default=[runs / "grid-v04" / "ledger.json", runs / "confirm-v04" / "ledger.json"],
     )
+    ap.add_argument("--ledgers", type=Path, nargs="+", default=d.ledgers)
     ap.add_argument("--fixture", action="store_true", help="synthetic CI data (labelled)")
     ap.add_argument("--out", type=Path, required=True, help="directory for results.json")
     args = ap.parse_args(argv)

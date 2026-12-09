@@ -47,6 +47,7 @@ python -m experiments.secondary results/experiments/grid-v04/episodes.jsonl --na
 python -m experiments.analysis results/experiments/confirm-v04/episodes.jsonl --name levels-none-v04 \
     --mismatch none --seeds confirm   # primary method at another level (descriptive; also: severe)
 python -m replay.bundle --out web/public/data   # results.json: every number with its source field, checked
+python -m replay.report                          # docs/report.md from docs/report.template.md; fails on any number without a source
 python -m replay.expected --out web/e2e/generated/expected-results.json \
     --console-full results/replay/grid-v04   # expected page text: Results (analysis files); World, Agent console,
                                              # Timeline explorer, city view and race (full exports)

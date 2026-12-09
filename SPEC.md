@@ -9,6 +9,16 @@
 
 ## 0. Changelog
 
+### v0.6 (Phase 6 scope: write-up; approved by the project owner)
+
+Write-up only. No change to the engine, objective, prompts, analyses or any result.
+
+| Change | Reason | Where |
+|---|---|---|
+| **Working hook reworded**: simulation helped the LLM a lot (D vs B), did not beat plain search (D ≈ C), and a static rule beat both on demand surges | The old hook implied D beat search; the pre-registered result is that it did not | §15 |
+| **Report generated from a template** (`docs/report.template.md` → `docs/report.md` by `python -m replay.report`): every number is a placeholder resolved from a result or config file; rendering fails on any typed number | "Every claim traces to a result file" (§13 Phase 6) enforced in code, not by review | §13 |
+| **Release plan**: repository made public with an MIT licence and the replay site published on GitHub Pages, after a full-history secret scan and a check that no results, response cache or `.env` was ever committed | Owner decision | §13 |
+
 ### v0.5 (Phase 5 scope: site pages; approved by the project owner)
 
 Site scope only. No change to the engine, objective, weights, prompts, analyses, `decision_config_hash` or any result.
@@ -607,8 +617,10 @@ One phase per Claude Code session (or several sessions). Do not start the next p
 
 Write the post **only after Phase 4 results exist**, and lead with the finding rather than the architecture.
 
-Working hook (fill with real numbers):
-> I gave an AI agent the ability to simulate alternate futures before acting, then tested whether that actually helps. Here's when it beat plain search, and when it didn't.
+Working hook (v0.6; fill with real numbers from `docs/report.md`):
+> I gave an AI agent the ability to simulate alternate futures before acting, then tested whether that actually helps. It made the agent much better than the same model without simulation, but no better than plain search on the same budget, and a simple fixed rule beat both on demand surges.
+
+(The v0.4 hook said "here's when it beat plain search"; the pre-registered result is that it did not, so the hook must not imply it.)
 
 45-second demo storyboard:
 - 0–5 s: reservoir falling; crisis alert.
