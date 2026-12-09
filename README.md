@@ -188,6 +188,7 @@ python -m replay.web --full results/replay/grid-v04 --out web/public/data   # sl
 python -m replay.expected --out web/e2e/generated/expected-results.json \
     --console-full results/replay/grid-v04   # expected page text for the numbers-match tests (full exports)
 cd web && npm run e2e                          # Playwright numbers-match checks (every page) on the production build
+node scripts/record_demo.mjs --out results/demo # 45 s demo MP4 from the site served by `npm run preview` (needs ffmpeg)
 scripts/web_fixture_data.sh                    # CI data: SYNTHETIC analysis files (labelled on the site) and one
                                                # dev-seed world run with the mock model and injected faults
 ```
