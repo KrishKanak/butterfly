@@ -73,24 +73,18 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
     <main className="results">
       <header className="page-head">
         <h1>Results</h1>
-        <p className="lede">
-          Does an LLM planner that simulates candidate plans (D) beat a non-LLM search over the same plans with the
-          same rollout budget (C)? Scores are normalized by the fixed rule-based controller A: each score is
-          divided by A's mean on the development seeds for the same family and mismatch level (A = 1.0; lower is
-          better). Differences are first − second, so a negative difference means the first variant did better.
+        <p className="lede intro">
+          BUTTERFLY is an AI agent (an LLM) that runs a simulated city water system and, before each decision,
+          tries its candidate plans out in simulated futures. This experiment tested whether that beats a plain
+          computer search over the same plans with the same number of simulations.
         </p>
-        <details className="variants">
-          <summary>Variants</summary>
-          <ul>{VARIANTS.map(([v, text]) => <li key={v}><b>{v}</b>: {text}</li>)}</ul>
-        </details>
       </header>
 
       {/* ------------------------------------------------------------------ primary */}
       <section aria-labelledby="primary-h">
         <h2 id="primary-h">Primary result: D vs C <Tag kind="prereg">pre-registered</Tag></h2>
-        <p className="meta">
-          {primaryArm}, {p.mismatch.v} model mismatch, {SEED_SET_TEXT[p.seed_set.v] ?? p.seed_set.v}, paired by
-          family and seed, 95% family-stratified bootstrap interval.
+        <p>
+          D is the LLM with simulation, C the plain search. A negative difference would mean D did better.
         </p>
         <div className="headline">
           <div className="hero">
@@ -120,6 +114,19 @@ export function Results({ bundle, index }: { bundle: Bundle; index: EpisodeIndex
             )}
           </div>
         </div>
+        <p className="meta">
+          {primaryArm}, {p.mismatch.v} model mismatch, {SEED_SET_TEXT[p.seed_set.v] ?? p.seed_set.v}, paired by
+          family and seed, 95% family-stratified bootstrap interval.
+        </p>
+        <p className="small">
+          Scores are normalized by the fixed rule-based controller A: each score is divided by A's mean on the
+          development seeds for the same family and mismatch level (A = 1.0; lower is better). Differences are
+          first − second, so a negative difference means the first variant did better.
+        </p>
+        <details className="variants">
+          <summary>Variants</summary>
+          <ul>{VARIANTS.map(([v, text]) => <li key={v}><b>{v}</b>: {text}</li>)}</ul>
+        </details>
         <IntervalPlot rows={[overallRow, ...familyRows]} title="D − C by family, with 95% intervals" axisLabel="D − C (A-normalized); left of 0 = D better" />
         <div className="scroll-x" tabIndex={0} role="group" aria-label="Table; scrolls sideways if it does not fit"><table>
           <caption>Per family: reported alongside the pre-registered primary result; not separately tested</caption>

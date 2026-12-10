@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type Bundle, type EpisodeIndex, loadBundle, loadIndex } from "./lib/data";
 import { Console } from "./pages/Console";
 import { Race, parseRaceArg } from "./pages/Race";
@@ -24,27 +24,60 @@ function parseHash(hash: string): Route {
 export function App() {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [route, setRoute] = useState<Route>(() => parseHash(window.location.hash));
+  // Narrow screens: the page links sit behind a disclosure button (CSS shows the button and hides
+  // the closed list below 700 px; wider screens show the links inline and never the button).
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     Promise.all([loadBundle(), loadIndex()])
       .then(([bundle, index]) => { setState({ kind: "ready", bundle, index }); })
       .catch((e: unknown) => { setState({ kind: "error", message: String(e) }); });
-    const onHash = () => { setRoute(parseHash(window.location.hash)); };
+    const onHash = () => {
+      setRoute(parseHash(window.location.hash));
+      setMenuOpen(false);
+    };
     window.addEventListener("hashchange", onHash);
     return () => { window.removeEventListener("hashchange", onHash); };
   }, []);
 
-  const link = (page: Route["page"], label: string) => (
-    <a href={`#${page}`} aria-current={route.page === page ? "page" : undefined}>{label}</a>
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenuOpen(false);
+        menuButton.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("keydown", onKey); };
+  }, [menuOpen]);
+
+  const link = (page: Route["page"], label: string, active: boolean) => (
+    <li>
+      <a href={`#${page}`} aria-current={active ? "page" : undefined} onClick={() => { setMenuOpen(false); }}>{label}</a>
+    </li>
   );
   return (
     <div className="app">
       <nav className="topnav" aria-label="Pages">
-        <span className="brand">BUTTERFLY</span>
-        {link("results", "Results")}
-        {link("world", "World")}
-        {link("timeline", "Timeline explorer")}
-        {link("console", "Agent console")}
-        {link("race", "City & race")}
+        <a className="brand" href="#results">BUTTERFLY</a>
+        <button
+          ref={menuButton}
+          type="button"
+          className="menu-button"
+          aria-expanded={menuOpen}
+          aria-controls="page-links"
+          onClick={() => { setMenuOpen((o) => !o); }}
+        >
+          Menu
+        </button>
+        <ul id="page-links" className={menuOpen ? "page-links open" : "page-links"}>
+          {link("results", "Results", route.page === "results")}
+          {link("world", "World", route.page === "world")}
+          {link("timeline", "Timeline explorer", route.page === "timeline")}
+          {link("console", "Agent console", route.page === "console")}
+          {link("race", "City & race", route.page === "race" || route.page === "city")}
+        </ul>
       </nav>
       {state.kind === "ready" && state.bundle.fixture && (
         <div className="fixture-banner" role="alert" data-fixture="true">
