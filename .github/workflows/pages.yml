@@ -1,7 +1,9 @@
 # Deploy the replay site to GitHub Pages (SPEC §10, §13 release plan). Run by hand only.
 #
 # The result files and the LLM response cache are not in the repository; they are assets of the
-# GitHub release named by `tag`. This workflow downloads them, checks their SHA-256 sums,
+# GitHub release named by `tag`. The site and exporter code come from `ref` (default main), so site
+# fixes deploy without a new release; the exporter's exact-replay check still guards the data.
+# This workflow downloads the assets, checks their SHA-256 sums,
 # regenerates the site data from them ($0: the exporter replays only from the cache and stops on
 # any cache miss or mismatch; no API key exists here), builds the site and deploys it.
 name: pages
@@ -9,9 +11,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag whose code and assets to deploy"
+        description: "Release tag whose result files and response cache to deploy"
         required: true
         default: "v1.0"
+      ref:
+        description: "Branch, tag or commit whose code builds the site"
+        required: true
+        default: "main"
 permissions:
   contents: read
 concurrency:
@@ -27,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.ref }}
           fetch-depth: 0 # the report reads preregistration tag dates (git:date:prereg-*)
       - uses: actions/setup-python@v5
         with:
