@@ -19,7 +19,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Apple Silicon, the architecture the results were recorded on: the exporter demands
+    # bit-identical replayed scores, and arm64 and x86_64 float maths differ in the last digit.
+    runs-on: macos-latest
     env:
       TAG: ${{ inputs.tag }}
     steps:
@@ -40,7 +42,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download "$TAG" --dir release-assets
-          (cd release-assets && sha256sum --check SHA256SUMS)
+          (cd release-assets && shasum -a 256 --check SHA256SUMS)
           tar -xzf "release-assets/butterfly-results-$TAG.tar.gz"
           mkdir -p .cache
           gunzip -c "release-assets/butterfly-llm-cache-$TAG.jsonl.gz" > .cache/llm_responses.jsonl
